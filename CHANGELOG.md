@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.2](https://github.com/simplyRoba/pixoo-firmware/compare/v3.0.1...v3.0.2) (2026-12-03)
+
+
+### Documentation
+
+* Improve formatting of available dashboards list ([bc7c5c8](https://github.com/simplyRoba/pixoo-firmware/commit/bc7c5c8a0f1be6c3e5b8c51b5e691471af969335))
+
 ## [3.0.1](https://github.com/simplyRoba/pixoo-firmware/compare/v3.0.0...v3.0.1) (2026-11-19)
 
 
