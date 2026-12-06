@@ -37,6 +37,10 @@ class NowPlayingPresentation {
     uint8_t average_blue{0};
   };
 
+  // Stages the first frame from a settled, entry-ready snapshot. A revision
+  // mismatch is not a resolved artwork failure and must not stage fallback.
+  bool PrepareInitial(const NowPlayingData &snapshot, uint32_t now_ms,
+                      NowPlayingPresentationArtwork &artwork);
   void Update(const NowPlayingData &snapshot, uint32_t now_ms,
               NowPlayingPresentationArtwork &artwork);
   void UpdateTextLayout(int title_width, int artist_width, uint32_t now_ms);
@@ -71,7 +75,8 @@ class NowPlayingPresentation {
   static uint64_t VisualKey_(const NowPlayingData &data);
   static uint8_t DesiredDim_(const NowPlayingData &data);
   void ResetPresentation_();
-  void InitializeVisual_(uint64_t visual_key, NowPlayingPresentationArtwork &artwork);
+  bool InitializeVisual_(const NowPlayingData &data, uint64_t visual_key,
+                         NowPlayingPresentationArtwork &artwork, bool require_artwork);
   void StartIdentityTransition_(const NowPlayingData &data, uint64_t visual_key,
                                  uint32_t now_ms, NowPlayingPresentationArtwork &artwork);
   bool StartArtworkTransition_(const NowPlayingData &data, uint64_t visual_key,

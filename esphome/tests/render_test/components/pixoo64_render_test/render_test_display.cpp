@@ -2659,6 +2659,121 @@ void RenderTestDisplay::setup() {
       ++failures;
     }
 
+    if (this->now_playing_source_ != nullptr && this->now_playing_dashboard_ != nullptr) {
+      using namespace pixoo::now_playing;
+      struct HandoffSource final : NowPlayingSource {
+        NowPlayingData Data() const override { return current; }
+        NowPlayingSnapshot ReadSnapshot() const override {
+          ++reads;
+          const NowPlayingSnapshot snapshot{current, true};
+          if (replace_after_read) {
+            current = replacement;
+            replace_after_read = false;
+            if (evict_before_copy)
+              slot_revision = replacement.artwork_revision;
+          }
+          return snapshot;
+        }
+        void SetArtworkEligible(bool eligible, uint32_t) override {
+          eligibility.push_back(eligible);
+        }
+        bool CopyArtwork(uint64_t identity, uint32_t revision, uint16_t *pixels,
+                         size_t count) const override {
+          ++copies;
+          if (identity != current.artwork_identity || revision != slot_revision ||
+              count != kNowPlayingArtworkPixelCount)
+            return false;
+          std::fill_n(pixels, count, revision == 1 ? 0xf800 : 0x001f);
+          // The renderer owns the pixels after the synchronous copy; the source
+          // can recycle the slot as soon as the copy returns.
+          slot_revision = 0;
+          return true;
+        }
+        mutable NowPlayingData current{};
+        NowPlayingData replacement{};
+        mutable bool replace_after_read{false};
+        bool evict_before_copy{false};
+        mutable uint32_t slot_revision{0};
+        mutable int reads{0};
+        mutable int copies{0};
+        std::vector<bool> eligibility;
+      } source;
+      auto &dashboard = *this->now_playing_dashboard_;
+      const auto make_track = [](const char *title, uint32_t revision) {
+        NowPlayingData data{};
+        data.source_state = NowPlayingSourceState::kReady;
+        data.playback_state = PlaybackState::kPlaying;
+        data.media_identity = revision;
+        data.title.size = std::strlen(title);
+        std::memcpy(data.title.bytes, title, data.title.size);
+        data.artwork_known = true;
+        data.has_artwork_identity = true;
+        data.artwork_identity = 1;  // A reused identity still requires the correct revision.
+        data.artwork_availability = ArtworkAvailability::kReady;
+        data.artwork_revision = revision;
+        return data;
+      };
+      const auto a = make_track("FIRST", 1);
+      const auto b = make_track("SECOND", 2);
+      source.replacement = b;
+      source.replacement.artwork_availability = ArtworkAvailability::kPending;
+      source.current = a;
+      source.slot_revision = 1;
+      dashboard.set_source(&source);
+      const auto render_music = [&](uint32_t now) {
+        return render_preparation(now, dashboard.id().c_str());
+      };
+      bool valid = render_music(10);
+      const auto first_pair = this->framebuffer_;
+      valid &= first_pair[0] == 255 && first_pair[1] == 0 && first_pair[2] == 0;
+      this->content_controller_->HideBaseContent(11);
+      source.current = a;
+      source.slot_revision = 1;
+      source.replace_after_read = true;
+      const int before_reads = source.reads;
+      const int before_copies = source.copies;
+      valid &= render_preparation(20, outgoing.id().c_str()) &&
+               render_music(21) && this->framebuffer_ == first_pair &&
+               source.reads == before_reads + 1 && source.copies == before_copies + 1 &&
+               source.slot_revision == 0 && !outgoing.services &&
+               source.eligibility == std::vector<bool>{true, false, true};
+      valid &= render_music(22) && this->framebuffer_ == first_pair &&
+               source.reads == before_reads + 2 && source.copies == before_copies + 1;
+      this->content_controller_->HideBaseContent(23);
+
+      source.current = source.replacement;
+      valid &= render_preparation(100, outgoing.id().c_str()) &&
+               render_music(101) && is_solid(outgoing.color);
+      source.current = a;
+      source.slot_revision = 1;
+      source.replace_after_read = true;
+      source.evict_before_copy = true;
+      const int outgoing_hides = outgoing.hide_count;
+      const int stale_copies = source.copies;
+      // A stale slot at the grace deadline cannot commit fallback or hide the
+      // outgoing dashboard. The next frame can commit a newly resolved pair.
+      valid &= render_music(3101) && is_solid(outgoing.color) && outgoing.services &&
+               outgoing.hide_count == outgoing_hides && source.copies == stale_copies + 1;
+      source.current = b;
+      source.slot_revision = 2;
+      valid &= render_music(3102) && this->framebuffer_[0] == 0 &&
+               this->framebuffer_[1] == 0 && this->framebuffer_[2] == 255 &&
+               outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 2 &&
+               source.eligibility == std::vector<bool>{true, false, true, false, true};
+      const auto second_pair = this->framebuffer_;
+      this->content_controller_->HideBaseContent(3103);
+      source.slot_revision = 2;
+      valid &= render_music(3104) && this->framebuffer_ == second_pair;
+      this->content_controller_->HideBaseContent(3105);
+      dashboard.set_source(this->now_playing_source_);
+      if (!valid) {
+        std::printf("render test: FAILED now-playing first title/cover handoff\n");
+        ++failures;
+      } else {
+        std::printf("render test: ok now-playing first title/cover handoff\n");
+      }
+    }
+
     // Exercise the real application and renderer across a millis wrap.
     {
       struct HandoffPanel final : pixoo::PanelPort {

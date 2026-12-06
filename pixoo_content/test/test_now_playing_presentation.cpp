@@ -73,7 +73,7 @@ static void test_presentation_direct_ready_and_pending() {
   m.Update(d, 0, a);
   TEST_ASSERT_TRUE(m.Initialized());
   TEST_ASSERT_EQUAL_INT(1, a.copies);
-  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
   TEST_ASSERT_EQUAL_UINT8(44, m.Front().average_red);
   TEST_ASSERT_EQUAL_UINT8(55, m.Front().average_green);
   TEST_ASSERT_EQUAL_UINT8(66, m.Front().average_blue);
@@ -160,7 +160,6 @@ static void CheckArtworkCompletionWhileStale(bool succeeded, bool old_transition
     IsKind(m, Kind::kArtwork); Title(m, "C");
   }
   const int copies = a.copies;
-  const int placeholders = a.placeholders;
 
   NowPlayingMetadataPolicy policy;
   NowPlayingData replacement;
@@ -204,7 +203,7 @@ static void CheckArtworkCompletionWhileStale(bool succeeded, bool old_transition
   }
   TEST_ASSERT_EQUAL_UINT8(112, m.Dim());
   TEST_ASSERT_EQUAL_INT(copies, a.copies);
-  TEST_ASSERT_EQUAL_INT(placeholders, a.placeholders);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
 
   TEST_ASSERT_FALSE(policy.SetTransportConnected(true, 7100, &replacement));
   TEST_ASSERT_TRUE(policy.SetTransportConnected(false, 7200, &replacement));
@@ -379,7 +378,7 @@ static void test_presentation_artist_only_keeps_cover_and_title() {
   m.Update(d, 800, a); IsKind(m, Kind::kNone);
   Title(m, "A"); Artist(m, "Artist B"); FrontArtwork(m, front, 1, 1);
   TEST_ASSERT_EQUAL_UINT8(255, m.TextOpacity());
-  TEST_ASSERT_EQUAL_INT(1, a.copies); TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+  TEST_ASSERT_EQUAL_INT(1, a.copies); TEST_ASSERT_EQUAL_INT(0, a.placeholders);
 }
 static void test_presentation_dim_retarget() {
   Model m; Artwork a; auto d = Data(); m.Update(d, 0, a);
@@ -466,6 +465,29 @@ static void test_presentation_hide_reentry() {
   Title(m, "C"); IsKind(m, Kind::kNone);
   TEST_ASSERT_EQUAL_UINT64(3, m.Front().artwork_identity);
   TEST_ASSERT_EQUAL_INT(3, a.copies);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+}
+static void test_presentation_prepare_requires_matching_pixels_or_resolved_fallback() {
+  Model m; Artwork a; auto data = Data();
+  a.success = false;
+  TEST_ASSERT_FALSE(m.PrepareInitial(data, 0, a));
+  TEST_ASSERT_FALSE(m.Initialized());
+  TEST_ASSERT_EQUAL_INT(1, a.copies);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+
+  data.artwork_availability = ArtworkAvailability::kFailed;
+  TEST_ASSERT_TRUE(m.PrepareInitial(data, 10, a));
+  Title(m, "A");
+  TEST_ASSERT_EQUAL_INT(1, a.copies);
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+
+  m.OnHide();
+  data = Data(2, "B");
+  data.has_artwork_identity = false;
+  data.artwork_availability = ArtworkAvailability::kNone;
+  TEST_ASSERT_TRUE(m.PrepareInitial(data, 20, a));
+  Title(m, "B");
+  TEST_ASSERT_EQUAL_INT(1, a.copies);
   TEST_ASSERT_EQUAL_INT(2, a.placeholders);
 }
 static void test_presentation_bounded_value_state() {
@@ -492,5 +514,6 @@ void RunNowPlayingPresentationTests() {
   RUN_TEST(test_presentation_wraparound);
   RUN_TEST(test_presentation_readiness_matrix);
   RUN_TEST(test_presentation_hide_reentry);
+  RUN_TEST(test_presentation_prepare_requires_matching_pixels_or_resolved_fallback);
   RUN_TEST(test_presentation_bounded_value_state);
 }

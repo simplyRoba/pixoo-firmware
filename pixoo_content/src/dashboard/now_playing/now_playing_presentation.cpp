@@ -118,30 +118,43 @@ uint8_t NowPlayingPresentation::DesiredDim_(const NowPlayingData &data) {
   return 255;
 }
 
-void NowPlayingPresentation::InitializeVisual_(uint64_t visual_key,
+bool NowPlayingPresentation::PrepareInitial(const NowPlayingData &snapshot, uint32_t now_ms,
                                             NowPlayingPresentationArtwork &artwork) {
-  this->front_buffer_ = 0;
-  this->transition_buffer_ = 1;
-  const ArtworkAverage placeholder_average = artwork.PreparePlaceholder(this->front_buffer_, visual_key);
-  this->buffer_info_[this->front_buffer_] = {
-      visual_key, 0, 0, BufferKind::kPlaceholder, 0, 0, 0};
-  this->SetAverage_(this->front_buffer_, placeholder_average);
-  this->displayed_ = this->snapshot_;
-  this->transition_from_data_ = this->snapshot_;
-  this->transition_data_ = this->snapshot_;
-  this->initialized_ = true;
+  this->OnShow();
+  if (!this->InitializeVisual_(snapshot, VisualKey_(snapshot), artwork, true))
+    return false;
+  this->snapshot_ = snapshot;
+  this->AdvanceDim_(now_ms);
+  return true;
+}
 
-  if (!this->snapshot_.has_artwork_identity ||
-      this->snapshot_.artwork_availability != ArtworkAvailability::kReady)
-    return;
+bool NowPlayingPresentation::InitializeVisual_(const NowPlayingData &data, uint64_t visual_key,
+                                               NowPlayingPresentationArtwork &artwork,
+                                               bool require_artwork) {
+  constexpr int8_t front = 0;
   ArtworkAverage average;
-  if (artwork.CopyArtwork(this->front_buffer_, this->snapshot_.artwork_identity,
-                          this->snapshot_.artwork_revision, average)) {
-    this->buffer_info_[this->front_buffer_] = {
-        visual_key, this->snapshot_.artwork_identity,
-        this->snapshot_.artwork_revision, BufferKind::kArtwork, 0, 0, 0};
-    this->SetAverage_(this->front_buffer_, average);
+  BufferInfo info{visual_key};
+  if (data.has_artwork_identity && data.artwork_availability == ArtworkAvailability::kReady) {
+    if (artwork.CopyArtwork(front, data.artwork_identity, data.artwork_revision, average)) {
+      info.artwork_identity = data.artwork_identity;
+      info.artwork_revision = data.artwork_revision;
+      info.kind = BufferKind::kArtwork;
+    } else if (require_artwork) {
+      return false;
+    }
   }
+  if (info.kind == BufferKind::kPlaceholder)
+    average = artwork.PreparePlaceholder(front, visual_key);
+
+  this->front_buffer_ = front;
+  this->transition_buffer_ = 1;
+  this->buffer_info_[front] = info;
+  this->SetAverage_(front, average);
+  this->displayed_ = data;
+  this->transition_from_data_ = data;
+  this->transition_data_ = data;
+  this->initialized_ = true;
+  return true;
 }
 
 void NowPlayingPresentation::StageMetadata_(const NowPlayingData &data) {
@@ -325,7 +338,7 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
   const bool transitioning = this->transition_kind_ != TransitionKind::kNone;
   const auto &retained = transitioning ? this->transition_from_data_ : this->displayed_;
   if (!this->initialized_) {
-    this->InitializeVisual_(desired_key, artwork);
+    this->InitializeVisual_(snapshot, desired_key, artwork, false);
   } else if (snapshot.source_state == NowPlayingSourceState::kStale &&
              snapshot.has_artwork_identity &&
              (snapshot.artwork_pending_at_stale ||

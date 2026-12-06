@@ -814,7 +814,7 @@ bool ContentController::RenderContent(
     }
 
     if (this->pending_ != nullptr) {
-      const auto state = this->pending_->GetPreparationState();
+      const auto state = this->pending_->PrepareToShow(now_ms);
       if (state == Dashboard::PreparationState::kReady) {
         Dashboard *ready = this->pending_;
         this->pending_ = nullptr;
@@ -823,7 +823,8 @@ bool ContentController::RenderContent(
         this->capture_visible_.store(ready, std::memory_order_release);
         this->visible_->OnShow(now_ms);
       } else if (state == Dashboard::PreparationState::kUnavailable ||
-                 now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs) {
+                 (state == Dashboard::PreparationState::kPreparing &&
+                  now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs)) {
         this->HideVisible_(now_ms);
       }
     }

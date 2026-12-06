@@ -19,7 +19,7 @@ class NowPlayingDashboard final : public Dashboard {
   void Prepare(uint32_t now_ms) override;
   void CancelPreparation(uint32_t now_ms) override;
   PreparationState GetPreparationState() const override;
-  void OnShow(uint32_t now_ms) override;
+  PreparationState PrepareToShow(uint32_t now_ms) override;
   void OnHide(uint32_t now_ms) override;
   void SetVisibleServices(bool enabled, uint32_t now_ms) override;
   void Tick(uint32_t now_ms) override;
@@ -39,6 +39,7 @@ class NowPlayingDashboard final : public Dashboard {
   static uint8_t Red_(uint16_t pixel);
   static uint8_t Green_(uint16_t pixel);
   static uint8_t Blue_(uint16_t pixel);
+  static PreparationState ClassifySnapshot_(const pixoo::now_playing::NowPlayingSnapshot &snapshot);
   void SetArtworkEligible_(bool eligible, uint32_t now_ms);
   pixoo::now_playing::ArtworkAverage BufferAverage_(int8_t buffer) const;
   Color ProgressColor_() const;
@@ -61,6 +62,7 @@ class NowPlayingDashboard final : public Dashboard {
   uint8_t artist_mask_[kTextMaskPixels]{};
   uint32_t current_ms_{0};
   bool artwork_eligible_{false};
+  bool first_frame_prepared_{false};
 
   // One configured now-playing renderer owns exactly these two 64x64 RGB565
   // buffers. Both sides of a crossfade are read on every frame, so production

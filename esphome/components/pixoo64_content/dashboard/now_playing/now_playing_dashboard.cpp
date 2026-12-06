@@ -97,9 +97,12 @@ void NowPlayingDashboard::CancelPreparation(uint32_t now_ms) {
 }
 
 Dashboard::PreparationState NowPlayingDashboard::GetPreparationState() const {
-  if (!this->available())
-    return PreparationState::kUnavailable;
-  const auto snapshot = this->source_->ReadSnapshot();
+  return this->available() ? ClassifySnapshot_(this->source_->ReadSnapshot())
+                           : PreparationState::kUnavailable;
+}
+
+Dashboard::PreparationState NowPlayingDashboard::ClassifySnapshot_(
+    const pixoo::now_playing::NowPlayingSnapshot &snapshot) {
   if (NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled))
     return PreparationState::kReady;
   using pixoo::now_playing::NowPlayingSourceState;
@@ -113,11 +116,8 @@ Dashboard::PreparationState NowPlayingDashboard::GetPreparationState() const {
   }
 }
 
-void NowPlayingDashboard::OnShow(uint32_t) {
-  this->presentation_.OnShow();
-}
-
 void NowPlayingDashboard::OnHide(uint32_t) {
+  this->first_frame_prepared_ = false;
   this->presentation_.OnHide();
 }
 
@@ -149,6 +149,19 @@ class NowPlayingDashboard::ArtworkBridge final
  private:
   NowPlayingDashboard &owner_;
 };
+
+Dashboard::PreparationState NowPlayingDashboard::PrepareToShow(uint32_t now_ms) {
+  if (!this->available())
+    return PreparationState::kUnavailable;
+  const auto snapshot = this->source_->ReadSnapshot();
+  const auto state = ClassifySnapshot_(snapshot);
+  if (state != PreparationState::kReady)
+    return state;
+
+  ArtworkBridge artwork(*this);
+  this->first_frame_prepared_ = this->presentation_.PrepareInitial(snapshot.data, now_ms, artwork);
+  return this->first_frame_prepared_ ? PreparationState::kReady : PreparationState::kRetryHandoff;
+}
 
 uint8_t NowPlayingDashboard::Red_(uint16_t pixel) {
   return static_cast<uint8_t>(((pixel >> 11) & 0x1f) * 255 / 31);
@@ -313,9 +326,13 @@ void NowPlayingDashboard::Tick(uint32_t now_ms) {
   this->current_ms_ = now_ms;
   if (!this->available())
     return;
-  ArtworkBridge artwork(*this);
-  const auto snapshot = this->source_->ReadSnapshot();
-  this->presentation_.Update(snapshot.data, now_ms, artwork);
+  if (this->first_frame_prepared_) {
+    this->first_frame_prepared_ = false;
+  } else {
+    ArtworkBridge artwork(*this);
+    const auto snapshot = this->source_->ReadSnapshot();
+    this->presentation_.Update(snapshot.data, now_ms, artwork);
+  }
   this->UpdateTextLayout_(now_ms);
   this->RasterizeRows_();
 }
