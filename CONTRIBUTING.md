@@ -103,7 +103,7 @@ Use Conventional Commits for commit subjects and PR titles. Squash-merge PRs wit
 
 Release Please maintains one release PR on `main`. That PR updates `CHANGELOG.md`, `.release-please-manifest.json`, and the annotated versions in `esphome/pixoo64.yaml` and `pyproject.toml`. Merge it once the [PR requirements](#repository-rules) are met to create the `v<version>` tag and GitHub release. Project metadata identifies the firmware release in ESPHome logs and the native API; it does not change the independently pinned ESPHome or Arduino versions.
 
-The shared release workflow requires a GitHub App installed for this repository with Contents and Pull requests write permissions. Configure repository Actions secrets `RELEASE_BOT_CLIENT_ID` and `RELEASE_BOT_PRIVATE_KEY`. App-created release PRs trigger CI. Dependabot checks the monthly Python toolchain updates with `deps:` subjects; GitHub Actions updates use `ci:`.
+The [release workflow](.github/workflows/release-please.yml) requires a GitHub App installed for this repository with Contents and Pull requests write permissions. Configure repository Actions secrets `RELEASE_BOT_CLIENT_ID` and `RELEASE_BOT_PRIVATE_KEY`. App-created release PRs trigger CI. Dependabot checks the monthly Python toolchain updates with `deps:` subjects; GitHub Actions updates use `ci:`.
 
 ## Repository rules
 
