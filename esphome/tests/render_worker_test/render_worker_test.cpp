@@ -321,7 +321,7 @@ void test_delayed_commands_and_coalescing() {
     unblock();
     poll([&] { return worker.State().update_completed_sequence == 123; });
     assert(worker.State().processed_sequence == 1);
-    worker.ResumeFirmwareUpdate();
+    worker.ResumeFirmwareUpdate(123);
     processed(worker, 136);
     assert(worker.State().timing.kind == pixoo::TimingKind::kTimer);
     assert(worker.State().timing.value_ms > 9000);
@@ -396,25 +396,48 @@ void test_update_barrier() {
   Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
   {
     Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0); start_running(worker);
+    WorkerCommand dashboard; dashboard.kind = WorkerCommandKind::kDashboard;
+    dashboard.dashboard = "mic"; dashboard.sequence = 1;
+    submit(worker, std::move(dashboard));
+    processed(worker, 1);
+    std::vector<WorkerOutput> outputs; drain(worker, outputs);
+    const auto mic_change = [](bool enabled) {
+      return [enabled](const WorkerOutput &out) {
+        return out.kind == WorkerOutputKind::kMicrophoneEnabled && out.flag == enabled;
+      };
+    };
+    assert(std::count_if(outputs.begin(), outputs.end(), mic_change(true)) == 1);
+
     assert(worker.RequestFirmwareUpdate(10));
     poll([&] { return worker.State().update_completed_sequence == 10; });
     assert(worker.State().update_succeeded);
+    outputs.clear(); drain(worker, outputs);
+    assert(std::count_if(outputs.begin(), outputs.end(), mic_change(false)) == 1);
     int frames, loops;
     { std::lock_guard<std::mutex> lock(p.mutex); assert(p.forced == 1); frames = p.content; loops = p.loops; }
     // Observe actual service iterations, rather than assuming a sleep paused rendering.
     wait_for([&] { return p.loops >= loops + 5; });
     { std::lock_guard<std::mutex> lock(p.mutex); assert(p.content == frames); }
-    WorkerCommand reboot; reboot.kind = WorkerCommandKind::kReboot; reboot.sequence = 11; submit(worker, std::move(reboot));
-    wait_for([&] { return p.loops >= loops + 7; });
-    assert(worker.State().processed_sequence != 11);
-    worker.ResumeFirmwareUpdate();
-    processed(worker, 11);
-    WorkerCommand empty_note; empty_note.kind = WorkerCommandKind::kNotification; empty_note.sequence = 12;
-    submit(worker, std::move(empty_note));
+    assert(worker.RequestFirmwareUpdate(11));
+    poll([&] { return worker.State().update_completed_sequence == 11; });
+    assert(worker.State().update_succeeded);
+    { std::lock_guard<std::mutex> lock(p.mutex); assert(p.forced == 2); loops = p.loops; }
+    WorkerCommand reboot; reboot.kind = WorkerCommandKind::kReboot; reboot.sequence = 12; submit(worker, std::move(reboot));
+    worker.ResumeFirmwareUpdate(10);
+    wait_for([&] { return p.loops >= loops + 5; });
+    { std::lock_guard<std::mutex> lock(p.mutex); assert(p.content == frames); }
+    assert(worker.State().processed_sequence != 12);
+    outputs.clear(); drain(worker, outputs);
+    assert(std::none_of(outputs.begin(), outputs.end(), mic_change(true)));
+    worker.ResumeFirmwareUpdate(11);
     processed(worker, 12);
-    std::vector<WorkerOutput> outputs; drain(worker, outputs);
+    WorkerCommand empty_note; empty_note.kind = WorkerCommandKind::kNotification; empty_note.sequence = 13;
+    submit(worker, std::move(empty_note));
+    processed(worker, 13);
+    outputs.clear(); drain(worker, outputs);
+    assert(std::count_if(outputs.begin(), outputs.end(), mic_change(true)) == 1);
     bool saw_reboot = false;
-    for (const auto &out : outputs) saw_reboot |= out.kind == WorkerOutputKind::kReboot && out.sequence == 11;
+    for (const auto &out : outputs) saw_reboot |= out.kind == WorkerOutputKind::kReboot && out.sequence == 12;
     assert(saw_reboot);
     wait_for([&] { return p.content > frames; });
     worker.RequestStop(); poll([&] { return worker.IsStopped(); });
@@ -493,9 +516,13 @@ void test_panel_fault_bridge_and_reboot() {
     assert(std::any_of(outputs.begin(), outputs.end(), [](const auto &out) {
       return out.kind == WorkerOutputKind::kMicrophoneEnabled && !out.flag;
     }));
-    worker.ResumeFirmwareUpdate();
+    worker.ResumeFirmwareUpdate(42);
     processed(worker, 3);
     assert(worker.State().panel_fault && !worker.State().timing.active());
+    outputs.clear(); drain(worker, outputs);
+    assert(std::none_of(outputs.begin(), outputs.end(), [](const auto &out) {
+      return out.kind == WorkerOutputKind::kMicrophoneEnabled && out.flag;
+    }));
     assert(worker.RequestFirmwareUpdate(43));
     poll([&] { return worker.State().update_completed_sequence == 43; });
     assert(!worker.State().update_succeeded);

@@ -188,11 +188,11 @@ The worker's 5 ms service interval is only a service opportunity. Actual renderi
 
 Deadlines use wrap-safe unsigned time arithmetic. A delayed poll renders at the current tick and advances the deadline; it does not render a burst of missed frames when worker execution is delayed.
 
-OTA waits for the worker to attempt a forced update frame and acknowledge its pause before flash writes begin. A faulted panel skips the update frame but still acknowledges the pause. OTA errors resume worker servicing without clearing a panel fault. Reboot and factory reset remain available; shutdown waits for the worker to drain owned panel transfers, release its resources, and stop.
+Before OTA flash writes begin, the main task waits for the worker to acknowledge its pause or stop. A running worker suspends microphone capture and attempts a forced update frame before acknowledging; a faulted panel skips the frame. The main task rejects queued capture-enable requests during OTA and services ESPHome's microphone loop until it releases the capture task and driver, then drives the microphone enable line low. Microphone stop is required even if the worker has stopped. If either condition remains unmet at the 3-second deadline, the device restarts before writing flash. An OTA error resumes a paused worker and restores capture only if it is still eligible, without clearing a panel fault. Reboot and factory reset remain available; shutdown waits for the worker to drain owned panel transfers, release its resources, and stop.
 
 `FirmwareApp` owns Solar Brightness policy; the adapter supplies elevation once per minute, retrying unavailable data each second. Automatic light publications are transient, keep manual brightness separate, and change neither panel power nor an off-panel overlay's full-brightness wake.
 
-A dashboard selection resolves through `RenderPort`'s trusted catalog. The result contains its canonical ID, frame interval, and microphone requirement. The application enables capture only when base content is visible, the requested dashboard requires capture, and timing is not full-screen. Retaining an outgoing equalizer during preparation does not keep its microphone enabled.
+A dashboard selection resolves through `RenderPort`'s trusted catalog. The result contains its canonical ID, frame interval, and microphone requirement. The application enables capture only when base content is visible, the requested dashboard requires capture, timing is not full-screen, and no OTA update is active. Retaining an outgoing equalizer during preparation does not keep its microphone enabled.
 
 ## 5. Rendering and presentation
 

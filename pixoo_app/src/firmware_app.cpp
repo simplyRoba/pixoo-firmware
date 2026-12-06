@@ -460,7 +460,8 @@ bool FirmwareApp::BaseContentVisible_() const {
 }
 
 void FirmwareApp::ReconcileMicrophone_() {
-  const bool should_enable = this->phase_ == Phase::kRunning &&
+  const bool should_enable = !this->firmware_update_active_ &&
+                             this->phase_ == Phase::kRunning &&
                              (this->logical_light_.on || this->timing_wake_) &&
                              !this->timing_.visible() &&
                              this->selected_dashboard_.requires_microphone &&
@@ -910,6 +911,8 @@ void FirmwareApp::SelectDashboard(const std::string &dashboard_id) {
 }
 
 bool FirmwareApp::BeginFirmwareUpdate(uint32_t now_ms) {
+  this->firmware_update_active_ = true;
+  this->ReconcileMicrophone_();
   if (this->CheckPanelFault(now_ms) ||
       (this->phase_ != Phase::kBootAnimation && this->phase_ != Phase::kRunning))
     return false;
@@ -922,6 +925,12 @@ bool FirmwareApp::BeginFirmwareUpdate(uint32_t now_ms) {
   this->RequestVisibleRender_();
   const bool presented = frame.valid() && this->panel_.Present(frame, true);
   return !this->CheckPanelFault(now_ms) && presented;
+}
+
+void FirmwareApp::ResumeFirmwareUpdate(uint32_t now_ms) {
+  this->CheckPanelFault(now_ms);
+  this->firmware_update_active_ = false;
+  this->ReconcileMicrophone_();
 }
 
 bool FirmwareApp::Notify(NotificationRequest request, uint32_t now_ms) {

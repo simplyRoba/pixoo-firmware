@@ -254,9 +254,10 @@ class FirmwareApp {
   void TimingMinimize(uint32_t now_ms);
   void TimingShow(uint32_t now_ms);
   const TimingSnapshot &timing() const { return this->timing_; }
-  // Renders and force-presents the update frame synchronously before OTA
-  // proceeds. Returns false while the panel is not ready or presentation fails.
+  // Suppresses capture and attempts to force-present the update frame.
+  // Returns whether the frame was presented, not whether OTA may proceed.
   bool BeginFirmwareUpdate(uint32_t now_ms);
+  void ResumeFirmwareUpdate(uint32_t now_ms);
   // Accepted overlays are presented in strict FIFO order. The current overlay
   // counts toward the bounded capacity; a full queue rejects the new tail.
   bool Notify(NotificationRequest request, uint32_t now_ms);
@@ -363,6 +364,7 @@ class FirmwareApp {
   bool first_boot_pending_{true};
   bool boot_sound_played_{false};
   bool microphone_enabled_{false};
+  bool firmware_update_active_{false};
   SoundOwner sound_owner_{SoundOwner::kNone};
 
   TimingSnapshot timing_{};

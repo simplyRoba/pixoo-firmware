@@ -130,7 +130,7 @@ bool RenderWorker::RequestReboot() {
 }
 
 bool RenderWorker::RequestFirmwareUpdate(uint32_t ticket) {
-  if (startup_.load(std::memory_order_acquire) != 1 ||
+  if (ticket == 0 || startup_.load(std::memory_order_acquire) != 1 ||
       stop_requested_.load(std::memory_order_acquire) || IsStopped() ||
       update_pending_.load(std::memory_order_acquire)) return false;
   update_ticket_.store(ticket, std::memory_order_relaxed);
@@ -138,8 +138,9 @@ bool RenderWorker::RequestFirmwareUpdate(uint32_t ticket) {
   Wake_();
   return true;
 }
-void RenderWorker::ResumeFirmwareUpdate() {
-  resume_requested_.store(true, std::memory_order_release);
+void RenderWorker::ResumeFirmwareUpdate(uint32_t ticket) {
+  if (ticket == 0) return;
+  resume_ticket_.store(ticket, std::memory_order_release);
   Wake_();
 }
 
@@ -222,12 +223,17 @@ void RenderWorker::Run_() {
   if (started && !stop_requested_.load(std::memory_order_acquire)) {
     startup_.store(1, std::memory_order_release);
     uint32_t last_tick = millis() - kServiceIntervalMs;
+    uint32_t paused_update_ticket = 0;
     while (!stop_requested_.load(std::memory_order_acquire)) {
       WorkerCommand command;
       if (reboot_requested_.exchange(false, std::memory_order_acq_rel)) app_->Reboot();
-      if (resume_requested_.exchange(false, std::memory_order_acq_rel)) update_paused_ = false;
+      const uint32_t resume_ticket = resume_ticket_.exchange(0, std::memory_order_acq_rel);
+      if (resume_ticket && resume_ticket == paused_update_ticket) {
+        app_->ResumeFirmwareUpdate(millis());
+        paused_update_ticket = 0;
+      }
       unsigned command_count = 0;
-      if (!update_paused_) {
+      if (!paused_update_ticket) {
         for (; command_count < kCommandsPerPass &&
                                  !stop_requested_.load(std::memory_order_acquire) &&
                                  !update_pending_.load(std::memory_order_acquire) &&
@@ -242,7 +248,7 @@ void RenderWorker::Run_() {
         const uint32_t ticket = update_ticket_.load(std::memory_order_relaxed);
         update_pending_.store(false, std::memory_order_release);
         const bool succeeded = app_->BeginFirmwareUpdate(millis());
-        update_paused_ = true;
+        paused_update_ticket = ticket;
         PublishState_(millis());
         portENTER_CRITICAL(&lock_);
         state_.update_completed_sequence = ticket;
@@ -253,7 +259,7 @@ void RenderWorker::Run_() {
       if (now - last_tick >= kServiceIntervalMs) {
         last_tick = now;
         panel_.WorkerLoop();
-        if (!app_->CheckPanelFault(now) && !update_paused_) app_->Tick(now);
+        if (!app_->CheckPanelFault(now) && !paused_update_ticket) app_->Tick(now);
         PublishState_(millis());
       }
       if (!stop_requested_.load(std::memory_order_acquire)) {

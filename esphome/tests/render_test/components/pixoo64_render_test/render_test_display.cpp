@@ -2358,6 +2358,7 @@ void RenderTestDisplay::setup() {
         check_app(app.phase() == pixoo::FirmwareApp::Phase::kRunning,
                   "update preserves existing lifecycle phase");
         panel.expect_hidden = false;
+        app.ResumeFirmwareUpdate(ddp.now());
         tick();
         check_app(ddp.active() && black_panel(), "post-update tick rebuilds base");
       }

@@ -91,16 +91,20 @@ void MicrophoneAdapter::on_shutdown() {
   this->SetEnabled(false);
 }
 
-bool MicrophoneAdapter::teardown() {
-  if (this->microphone_ == nullptr || this->microphone_->is_failed()) {
-    this->SetEnableSwitch_(false);
-    return true;
-  }
+bool MicrophoneAdapter::teardown() { return this->StopAndService(); }
 
-  this->ServiceMicrophone_();
-  this->microphone_->loop();
-  this->ServiceMicrophone_();
-  return this->microphone_->is_stopped() && !this->microphone_enable_on_;
+bool MicrophoneAdapter::StopAndService() {
+  this->SetEnabled(false);
+  if (this->microphone_ != nullptr && !this->microphone_->is_failed() &&
+      !this->microphone_->is_stopped()) {
+    // The source loop deletes the capture task and releases the driver before reporting stopped.
+    this->microphone_->loop();
+    if (!this->microphone_->is_stopped())
+      return false;
+  }
+  this->SetEnableSwitch_(false);
+  this->microphone_stop_issued_ = false;
+  return true;
 }
 
 void MicrophoneAdapter::on_powerdown() {

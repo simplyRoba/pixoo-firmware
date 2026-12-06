@@ -39,6 +39,8 @@ class MicrophoneAdapter final : public PollingComponent,
   }
 
   void SetEnabled(bool enabled) override;
+  // Main-task stop step. Returns true once the source has stopped and the enable line is low.
+  bool StopAndService();
 
  protected:
   void ServiceMicrophone_();

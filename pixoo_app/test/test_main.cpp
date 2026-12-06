@@ -528,17 +528,49 @@ static void test_firmware_update_presents_static_frame_synchronously() {
   TEST_ASSERT_EQUAL(static_cast<int>(FirmwareApp::Phase::kRunning),
                     static_cast<int>(app.phase()));
   TEST_ASSERT_TRUE(app.notification_visible());
-  AssertEvent(events, 0, "firmware-update");
-  AssertEvent(events, 1, "present:force:firmware-update");
+  TEST_ASSERT_EQUAL(3, events.size());
+  AssertEvent(events, 0, "microphone:off");
+  AssertEvent(events, 1, "firmware-update");
+  AssertEvent(events, 2, "present:force:firmware-update");
 
-  // If OTA aborts, the next service tick redraws the unchanged application
-  // state without waiting for the selected dashboard's cadence.
+  events.clear();
+  app.ResumeFirmwareUpdate(11);
+  TEST_ASSERT_EQUAL(1, events.size());
+  AssertEvent(events, 0, "microphone:on");
   events.clear();
   app.Tick(11);
   AssertEvent(events, 0, "content:weather:Update:1:live");
   AssertEvent(events, 1, "present:normal:notification");
   TEST_ASSERT_TRUE(renderer.render_base_calls.back());
   TEST_ASSERT_TRUE(renderer.render_overlay_calls.back());
+}
+
+static void test_firmware_update_resume_respects_microphone_eligibility() {
+  std::vector<std::string> events;
+  RecordingPanel panel(&events);
+  RecordingRenderer renderer(&events);
+  RecordingMicrophone microphone(&events);
+  FirmwareApp app(panel, renderer, nullptr, &microphone, nullptr,
+                  FirmwareAppConfig{0, 0, 0});
+  StartRunning(&app);
+  app.SelectDashboard("equalizer");
+  TEST_ASSERT_EQUAL(1, microphone.calls.size());
+  TEST_ASSERT_TRUE(microphone.calls.back());
+
+  renderer.firmware_update_frame = {};
+  TEST_ASSERT_FALSE(app.BeginFirmwareUpdate(10));
+  TEST_ASSERT_EQUAL(2, microphone.calls.size());
+  TEST_ASSERT_FALSE(microphone.calls.back());
+  app.SelectDashboard("text");
+  app.SelectDashboard("equalizer");
+  TEST_ASSERT_EQUAL(2, microphone.calls.size());
+
+  app.SelectDashboard("text");
+  app.ResumeFirmwareUpdate(11);
+  TEST_ASSERT_EQUAL(2, microphone.calls.size());
+  app.SelectDashboard("equalizer");
+  TEST_ASSERT_EQUAL(3, microphone.calls.size());
+  TEST_ASSERT_TRUE(microphone.calls.back());
 }
 
 static void test_firmware_update_skips_unready_or_failed_presentation() {
@@ -581,6 +613,7 @@ static void test_firmware_update_skips_unready_or_failed_presentation() {
                     static_cast<int>(app.phase()));
 
   events.clear();
+  app.ResumeFirmwareUpdate(103);
   app.Tick(103);
   AssertEvent(events, 0, "content:text:Retry:1:live");
   AssertEvent(events, 1, "present:normal:notification");
@@ -3563,6 +3596,7 @@ int main(int, char **) {
   RUN_TEST(test_reaction_parse_roundtrips_and_has_designed_durations);
   RUN_TEST(test_frame_handoff_uses_renderer_views_exactly);
   RUN_TEST(test_firmware_update_presents_static_frame_synchronously);
+  RUN_TEST(test_firmware_update_resume_respects_microphone_eligibility);
   RUN_TEST(test_firmware_update_skips_unready_or_failed_presentation);
   RUN_TEST(test_frame_metrics_window_uses_elapsed_wall_time);
   RUN_TEST(test_frame_metrics_window_outcomes_and_counters);

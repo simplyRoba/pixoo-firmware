@@ -23,6 +23,10 @@
 
 namespace esphome::pixoo64 {
 
+namespace adapters {
+class MicrophoneAdapter;
+}
+
 class TimingButton final : public button::Button {
  protected:
   void press_action() override {}
@@ -50,7 +54,7 @@ class FirmwareAppComponent final : public PollingComponent,
   void set_sound_player(pixoo::SoundPlayer *sound_player) {
     this->sound_player_ = sound_player;
   }
-  void set_microphone(pixoo::MicrophonePort *microphone) {
+  void set_microphone(adapters::MicrophoneAdapter *microphone) {
     this->microphone_ = microphone;
   }
   void set_light(light::LightState *light) { this->light_ = light; }
@@ -152,7 +156,7 @@ class FirmwareAppComponent final : public PollingComponent,
   Component *panel_component_{nullptr};
   pixoo::RenderPort *renderer_{nullptr};
   pixoo::SoundPlayer *sound_player_{nullptr};
-  pixoo::MicrophonePort *microphone_{nullptr};
+  adapters::MicrophoneAdapter *microphone_{nullptr};
   light::LightState *light_{nullptr};
   select::Select *dashboard_select_{nullptr};
   switch_::Switch *solar_brightness_switch_{nullptr};
@@ -184,6 +188,8 @@ class FirmwareAppComponent final : public PollingComponent,
   bool pending_reboot_{false};
   bool pending_factory_reset_{false};
   bool panel_fault_reported_{false};
+  uint32_t firmware_update_ticket_{0};
+  bool firmware_update_active_{false};
   bool stopping_{false};
   bool started_{false};
 };

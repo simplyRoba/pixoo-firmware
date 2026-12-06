@@ -37,7 +37,7 @@ class RenderWorker final : public pixoo::SoundPlayer,
   bool Submit(WorkerCommand &&command);
   bool RequestReboot();
   bool RequestFirmwareUpdate(uint32_t ticket);
-  void ResumeFirmwareUpdate();
+  void ResumeFirmwareUpdate(uint32_t ticket);
   bool ReadOutput(WorkerOutput *output);
   WorkerState State() const;
   void RequestStop();
@@ -80,7 +80,7 @@ class RenderWorker final : public pixoo::SoundPlayer,
   std::atomic<uint32_t> update_ticket_{0};
   std::atomic<bool> update_pending_{false};
   std::atomic<bool> reboot_requested_{false};
-  std::atomic<bool> resume_requested_{false};
+  std::atomic<uint32_t> resume_ticket_{0};
   mutable portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   WorkerState state_{};
   std::optional<WorkerOutput> system_output_;
@@ -104,7 +104,6 @@ class RenderWorker final : public pixoo::SoundPlayer,
   bool metrics_active_{false};
   uint32_t applied_sequence_{0};
   bool frame_active_{false};
-  bool update_paused_{false};
 };
 
 }  // namespace esphome::pixoo64

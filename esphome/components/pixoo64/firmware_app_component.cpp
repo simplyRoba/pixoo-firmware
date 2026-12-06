@@ -1,4 +1,5 @@
 #include "firmware_app_component.h"
+#include "microphone_adapter.h"
 #include "pixoo64.h"
 
 #include <cmath>
@@ -16,6 +17,7 @@ namespace esphome::pixoo64 {
 namespace {
 
 static const char *const TAG = "pixoo64.app";
+constexpr uint32_t kOtaPauseTimeoutMs = 3000;
 }  // namespace
 
 FirmwareAppComponent::~FirmwareAppComponent() {
@@ -236,35 +238,56 @@ void FirmwareAppComponent::ShowReaction(const std::string &reaction_name) {
 }
 
 void FirmwareAppComponent::BeginFirmwareUpdate() {
-  if (!worker_ || worker_->IsStopped()) return;
-  uint32_t sequence = ++sequence_;
-  if (sequence == 0) sequence = ++sequence_;
-  const bool requested = worker_->RequestFirmwareUpdate(sequence);
-  if (!requested) worker_->RequestStop();
+  this->firmware_update_active_ = true;
+  this->firmware_update_ticket_ = 0;
+  const bool worker_needs_pause = worker_ && !worker_->IsStopped();
+  bool worker_quiet = !worker_needs_pause;
+  uint32_t ticket = 0;
+  bool requested = false;
+  if (worker_needs_pause) {
+    ticket = ++sequence_;
+    if (ticket == 0) ticket = ++sequence_;
+    requested = worker_->RequestFirmwareUpdate(ticket);
+    if (!requested) worker_->RequestStop();
+  }
+
+  bool microphone_stopped = microphone_ == nullptr;
   const uint32_t start = millis();
-  while (millis() - start < 3000) {
-    DrainOutputs_(false);
-    if (worker_->IsStopped()) {
-      DrainOutputs_();
-      return;
+  while (millis() - start < kOtaPauseTimeoutMs) {
+    if (worker_needs_pause) DrainOutputs_(false);
+    if (!worker_quiet) {
+      if (worker_->IsStopped()) {
+        worker_quiet = true;
+      } else if (requested) {
+        const auto state = worker_->State();
+        if (state.update_completed_sequence == ticket) {
+          this->firmware_update_ticket_ = ticket;
+          worker_quiet = true;
+          if (!state.update_succeeded)
+            ESP_LOGW(TAG, "firmware update screen could not be presented");
+        }
+      }
     }
-    const auto state = worker_->State();
-    if (requested && state.update_completed_sequence == sequence) {
-      if (!state.update_succeeded)
-        ESP_LOGW(TAG, "firmware update screen could not be presented");
-      DrainOutputs_();
+    if (!microphone_stopped) microphone_stopped = microphone_->StopAndService();
+    if (worker_quiet && microphone_stopped) {
+      if (worker_needs_pause) DrainOutputs_();
       return;
     }
     delay(1);
   }
-  ESP_LOGE(TAG, "worker did not acknowledge OTA pause; restarting before flash write");
-  DrainOutputs_();
+  if (!worker_quiet)
+    ESP_LOGE(TAG, "worker did not acknowledge OTA pause; restarting before flash write");
+  if (!microphone_stopped)
+    ESP_LOGE(TAG, "microphone did not stop for OTA; restarting before flash write");
   esp_restart();
   std::abort();
 }
 
 void FirmwareAppComponent::EndFirmwareUpdate() {
-  if (worker_ && !stopping_) worker_->ResumeFirmwareUpdate();
+  if (!this->firmware_update_active_) return;
+  this->firmware_update_active_ = false;
+  const uint32_t ticket = std::exchange(this->firmware_update_ticket_, 0);
+  if (ticket && worker_ && !stopping_) worker_->ResumeFirmwareUpdate(ticket);
 }
 
 bool FirmwareAppComponent::TimerStart(int32_t duration_seconds) {
@@ -499,7 +522,8 @@ void FirmwareAppComponent::DrainOutputs_(bool allow_reboot) {
         break;
       case WorkerOutputKind::kSoundStop: if (sound_player_) sound_player_->Stop(); break;
       case WorkerOutputKind::kMicrophoneEnabled:
-        if (microphone_ && !stopping_ && (!output.flag || !ReportPanelFault_()))
+        if (microphone_ && !stopping_ &&
+            (!output.flag || (!firmware_update_active_ && !ReportPanelFault_())))
           microphone_->SetEnabled(output.flag);
         break;
       case WorkerOutputKind::kReboot:
