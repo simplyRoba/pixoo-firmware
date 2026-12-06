@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "artwork_fetch_policy.h"
 #include "esphome/core/automation.h"
@@ -75,6 +76,8 @@ protected:
     kEntityPicture = 1u << 6,
   };
   void RegisterSubscriptions_();
+  static bool IsHomeAssistantClient_(std::string_view name);
+  void RequestMissingProgress_(const pixoo::now_playing::NowPlayingData &data);
   void BeginInitialSnapshot_();
   void CompleteInitialSnapshot_();
   void MarkInitialField_(InitialField field);

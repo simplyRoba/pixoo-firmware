@@ -473,11 +473,38 @@ void HomeAssistantMediaSource::RegisterSubscriptions_() {
   this->subscriptions_registered_ = true;
 }
 
+bool HomeAssistantMediaSource::IsHomeAssistantClient_(std::string_view name) {
+  return name == "Home Assistant" || name.compare(0, 15, "Home Assistant ") == 0;
+}
+
 void HomeAssistantMediaSource::OnApiClientConnected(
     const std::string &client_info) {
-  if (client_info == "Home Assistant" ||
-      client_info.compare(0, 15, "Home Assistant ") == 0)
+  if (IsHomeAssistantClient_(client_info))
     this->SetTransportConnected_(false, millis());
+}
+
+void HomeAssistantMediaSource::RequestMissingProgress_(
+    const pixoo::now_playing::NowPlayingData &data) {
+  if (data.has_duration && (data.has_position || data.duration_ms == 0))
+    return;
+  // HA sends only changed attributes after the initial sweep. A one-shot
+  // read uses the existing callbacks without registering another subscription.
+  for (const auto &client : this->api_server_->active_clients()) {
+    if (!client->is_authenticated() || client->is_marked_for_removal() ||
+        !IsHomeAssistantClient_(client->get_name()))
+      continue;
+    api::SubscribeHomeAssistantStateResponse request;
+    request.entity_id = StringRef(this->record_.entity_id);
+    request.once = true;
+    const auto read = [&](const char *attribute) {
+      request.attribute = StringRef(attribute);
+      return client->send_message(request);
+    };
+    if ((!data.has_duration && !read("media_duration")) ||
+        (!data.has_position &&
+         (!read("media_position") || !read("media_position_updated_at"))))
+      ESP_LOGW(TAG, "Could not request track timing");
+  }
 }
 
 void HomeAssistantMediaSource::BeginInitialSnapshot_() {
@@ -576,7 +603,12 @@ void HomeAssistantMediaSource::loop() {
   pixoo::now_playing::NowPlayingData data;
   if (this->policy_.PublishIfDue(now_ms, &data)) {
     this->raw_position_pending_content_id_ = false;
+    const bool live_track_change = this->initial_snapshot_complete_ &&
+        data.media_generation != this->current_snapshot_.data.media_generation &&
+        pixoo::now_playing::IsActivePlaybackState(data.playback_state);
     this->Publish_(data);
+    if (live_track_change)
+      this->RequestMissingProgress_(data);
   }
   this->ConsumeArtworkVisibility_();
   this->ObserveArtworkCompletion_(now_ms);

@@ -211,13 +211,12 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
       : artwork_in_burst ? artwork_.value : data_.artwork_identity;
   const bool effective_explicit =
       id_seen ? staged_has_explicit_id_ : current_has_explicit_id_;
-  const uint64_t retained_identity = effective_explicit
-      ? ExplicitMediaIdentity(id_seen ? staged_content_id_ : current_content_id_,
-                              id_seen ? staged_content_id_size_ : current_content_id_size_)
-      : FallbackMediaIdentity(effective_title, effective_artist, effective_duration,
-                              effective_duration_ms, effective_art, effective_art_id);
-  const bool new_generation =
-      changed_explicit || (!effective_explicit && retained_identity != data_.media_identity);
+  // Filling a missing duration does not by itself identify a different track.
+  const bool compare_duration = data_.has_duration && effective_duration;
+  const bool new_generation = changed_explicit || (!effective_explicit &&
+      FallbackMediaIdentity(effective_title, effective_artist, compare_duration,
+                            compare_duration ? effective_duration_ms : 0,
+                            effective_art, effective_art_id) != data_.media_identity);
   if (new_generation || fresh_root || artwork_in_burst) {
     next.artwork_known = artwork_in_burst;
     next.has_artwork_identity = artwork_in_burst && artwork_.present;

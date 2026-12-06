@@ -1,9 +1,8 @@
 """Offline adapter reproduction: real extracted methods and content policy.
 
-The fake API models initial/reconnect replay and sparse live state events, not
-ESPHome or Home Assistant themselves. Artwork, position parsing, workers,
-persistence, and networking are stubbed. Artwork readiness is injected into the
-real policy.
+The fake API models initial/reconnect replay, sparse live state events, and
+one-shot responses through the registered callbacks. Artwork, timing parsing,
+workers, persistence, and networking are stubbed.
 """
 import pathlib
 import re
@@ -50,6 +49,7 @@ PREAMBLE = r'''
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include "metadata_policy.h"
@@ -59,12 +59,37 @@ using namespace pixoo::now_playing;
 static uint32_t now_ms = 0;
 static uint32_t millis() { return now_ms; }
 using StringRef = std::string;
+#define ESP_LOGW(...) ((void) 0)
+namespace api {
+struct SubscribeHomeAssistantStateResponse {
+  StringRef entity_id, attribute;
+  bool once = false;
+};
+}
+struct FakeClient {
+  std::string name;
+  bool authenticated = true;
+  bool removed = false;
+  using Message = api::SubscribeHomeAssistantStateResponse;
+  std::vector<Message> outbound;
+  bool is_authenticated() const { return authenticated; }
+  bool is_marked_for_removal() const { return removed; }
+  const char *get_name() const { return name.c_str(); }
+  bool send_message(const Message &msg) { outbound.push_back(msg); return true; }
+};
 struct FakeAPI {
   struct Request { std::string attr; bool once; std::function<void(StringRef)> callback; };
   bool connected = true, exists = false;
   std::string root_state = "playing";
   std::map<std::string, std::string> attributes;
   std::vector<Request> requests;
+  FakeClient ha{"Home Assistant 2026.11.1"}, logs{"ESPHome Logs"};
+  FakeClient unauthenticated{"Home Assistant", false}, removed{"Home Assistant", true, true};
+  size_t answered = 0;
+  std::vector<FakeClient *> active_clients() {
+    if (!connected) return {};
+    return {&logs, &unauthenticated, &removed, &ha};
+  }
   using Message = std::pair<std::string, std::string>;
   std::vector<Message> messages;
   std::optional<std::string> previous_root;
@@ -113,6 +138,21 @@ struct FakeAPI {
     remember_state();
   }
   void root() { for (const auto &r : requests) if (!r.once && r.attr.empty()) deliver(r); }
+  void answer_one_shots() {
+    const size_t end = ha.outbound.size();
+    while (answered < end) {
+      const auto msg = ha.outbound[answered++];
+      assert(msg.once && msg.entity_id == "media_player.synthetic");
+      bool found = false;
+      for (const auto &r : requests) {
+        if (r.once || r.attr != msg.attribute) continue;
+        assert(!found);
+        found = true;
+        deliver(r);
+      }
+      assert(found);
+    }
+  }
 };
 struct FetchPolicy { void ResetRetry() {} };
 struct HomeAssistantMediaSource {
@@ -123,7 +163,6 @@ HARNESS = r'''
   FakeAPI *api_server_ = nullptr;
   struct { char entity_id[64] = "media_player.synthetic"; } record_;
   FetchPolicy artwork_fetch_policy_;
-  NowPlayingData published{};
   void RegisterSubscriptions_(); void OnApiClientConnected(const std::string &);
   void BeginInitialSnapshot_();
   void CompleteInitialSnapshot_(); void MarkInitialField_(InitialField);
@@ -131,6 +170,7 @@ HARNESS = r'''
   void loop(); bool SnapshotSettled() const; void UpdateSettled_();
   void ConsumeArtworkVisibility_() {}
   NowPlayingSnapshot current_snapshot_{};
+  const NowPlayingData &published = current_snapshot_.data;
   bool setup_complete_{false};
   struct Buffer { NowPlayingSnapshot value{}; void Publish(const NowPlayingSnapshot &v) { value = v; } NowPlayingSnapshot Get() const { return value; } } snapshot_;
   NowPlayingSnapshot ReadSnapshot() const { return snapshot_.Get(); }
@@ -139,8 +179,8 @@ HARNESS = r'''
   void OnRootState_(PlaybackState, uint32_t);
   void OnContentId_(StringRef v) { policy_.OnContentId(v.c_str(), v.size(), millis()); }
   void OnTitle_(StringRef); void OnArtist_(StringRef);
-  void OnDuration_(StringRef) {}
-  void OnPosition_(StringRef v) { policy_.OnPosition(!v.empty(), 5, millis()); }
+  void OnDuration_(StringRef v) { policy_.OnDuration(!v.empty(), v.empty() ? 0 : std::stod(v), millis()); }
+  void OnPosition_(StringRef v) { policy_.OnPosition(!v.empty(), v.empty() ? 0 : std::stod(v), millis()); }
   void OnPositionUpdatedAt_(StringRef) {}
   // URL resolution and image work are outside this fixture's boundary.
   void OnEntityPicture_(StringRef v) {
@@ -148,7 +188,9 @@ HARNESS = r'''
   }
   void ClearPositionTracking_() {} void ClearDesiredArtwork_() {}
   void ObserveArtworkCompletion_(uint32_t) {} void ScheduleArtwork_(uint32_t) {}
-  void Publish_(const NowPlayingData &d) { published = d; current_snapshot_.data = d; snapshot_.Publish(current_snapshot_); }
+  void Publish_(const NowPlayingData &);
+  void RequestMissingProgress_(const NowPlayingData &);
+  static bool IsHomeAssistantClient_(std::string_view);
   static uint64_t picture_id(const std::string &url) {
     return HashNowPlayingBytes(42, url.data(), url.size());
   }
@@ -217,6 +259,94 @@ static void shared_artwork_url() {
   // A metadata delta does not imply the second track's artwork is ready.
   now_ms += kInitialSnapshotQuietMs; s.loop();
   assert(std::string(s.published.title.bytes) == "Second Title");
+}
+static void live_track_progress() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api);
+  api.attributes["media_position"] = "0";
+  init(s,api); api.sweep();
+  const auto settle = [&]() { now_ms += kInitialSnapshotQuietMs; s.loop(); };
+  const auto progress = [&]() { return EstimateProgress(s.ReadSnapshot().data, now_ms); };
+  assert(progress().visible && progress().position_ms == 0);
+  ready_art(s);
+  const auto track = [&](const char *id, const char *title) {
+    api.attributes["media_content_id"] = id;
+    api.attributes["media_title"] = title;
+  };
+  const auto &outbound = api.ha.outbound;
+  const auto check_requests = [&](size_t first, size_t durations) {
+    size_t seen_durations = 0;
+    std::vector<std::string> positions;
+    for (size_t i = first; i < outbound.size(); ++i) {
+      const auto &msg = outbound[i];
+      if (msg.attribute == "media_duration") ++seen_durations;
+      else positions.push_back(msg.attribute);
+    }
+    assert(seen_durations == durations);
+    assert((positions == std::vector<std::string>{"media_position", "media_position_updated_at"}));
+  };
+
+  now_ms += 30000;
+  assert(progress().visible && progress().position_ms >= 30000);
+  assert(outbound.empty());
+  api.messages.clear();
+  track("track-b", "Track B");
+  api.attributes["media_duration"] = "150";
+  api.live();
+  const std::vector<FakeAPI::Message> sparse = {
+    {"media_content_id", "track-b"}, {"media_title", "Track B"}, {"media_duration", "150"}};
+  assert(api.messages == sparse);
+  settle();
+  assert(std::string(s.published.title.bytes) == "Track B" && !progress().visible);
+  const size_t before_b = api.answered;
+  api.answer_one_shots(); settle();
+  assert(progress().visible && "unchanged live position must be refreshed for Track B");
+  assert(progress().position_ms <= kInitialSnapshotQuietMs && progress().duration_ms == 150000);
+  check_requests(before_b, 0);
+
+  // Same duration and position as Track B: neither arrives in the live delta.
+  track("track-c", "Track C"); api.live(); settle();
+  check_requests(api.answered, 1);
+  api.answer_one_shots(); settle();
+  assert(progress().visible && progress().duration_ms == 150000);
+  api.attributes["media_position"] = "42"; api.live(); settle();
+  assert(progress().visible && progress().position_ms == 42000 + kInitialSnapshotQuietMs);
+  assert(outbound.size() == api.answered);
+
+  track("track-d", "Track D");
+  api.attributes["media_duration"] = "180";
+  api.attributes["media_position"] = "0";
+  api.live(); settle();
+  assert(progress().visible && progress().duration_ms == 180000);
+  assert(outbound.size() == api.answered);
+
+  track("track-e", "Track E");
+  api.attributes.erase("media_duration");
+  api.attributes.erase("media_position");
+  api.attributes.erase("media_position_updated_at");
+  api.live(); settle();
+  check_requests(api.answered, 1);
+  api.answer_one_shots(); settle();
+  assert(!progress().visible && outbound.size() == api.answered);
+  api.attributes["media_artist"] = "Another Artist"; api.live(); settle();
+  now_ms += kInitialSnapshotMaxDelayMs; s.loop();
+  assert(!progress().visible && outbound.size() == api.answered);
+  assert(api.requests.size() == 10);
+  assert(api.logs.outbound.empty() && api.unauthenticated.outbound.empty() && api.removed.outbound.empty());
+}
+static void fallback_track_progress() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api);
+  api.attributes.erase("media_content_id");
+  init(s,api); api.sweep(); ready_art(s);
+  api.attributes["media_title"] = "Second Title";
+  api.attributes["entity_picture"] = "/second-cover";
+  api.live(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  const auto generation = s.published.media_generation;
+  assert(s.published.has_artwork_identity && !s.published.has_duration);
+  api.answer_one_shots(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  assert(EstimateProgress(s.published, now_ms).visible);
+  assert(s.published.media_generation == generation);
+  assert(s.published.has_artwork_identity && s.published.artwork_identity == s.picture_id("/second-cover"));
+  assert(api.ha.outbound.size() == api.answered);
 }
 static void live_removals() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
@@ -491,6 +621,8 @@ int main(int argc, char **argv) {
   assert(argc == 2); std::string name = argv[1];
   if (name == "normal") normal();
   else if (name == "shared_artwork_url") shared_artwork_url();
+  else if (name == "live_track_progress") live_track_progress();
+  else if (name == "fallback_track_progress") fallback_track_progress();
   else if (name == "live_removals") live_removals();
   else if (name == "absent") absent_then_reconnect();
   else if (name == "begin") missing("friendly_name");
@@ -538,7 +670,8 @@ class InitialSnapshotTest(unittest.TestCase):
                    'CompleteInitialSnapshot_',
                    'MarkInitialField_', 'SetTransportConnected_', 'ResetState_', 'loop',
                    'OnSubscriptionRoot_', 'OnRoot_', 'OnRootState_', 'SnapshotSettled', 'UpdateSettled_',
-                   'OnTitle_', 'OnArtist_', 'MarkUnsettled_']
+                   'OnTitle_', 'OnArtist_', 'MarkUnsettled_', 'Publish_',
+                   'IsHomeAssistantClient_', 'RequestMissingProgress_']
         constants = '\n'.join(unique(r'^constexpr uint32_t ' + name + r'\s*=\s*[^;]+;', cpp).group()
                               for name in ('kInitialConnectedGraceMs', 'kInitialSnapshotQuietMs',
                                            'kInitialSnapshotMaxDelayMs'))
@@ -564,6 +697,8 @@ class InitialSnapshotTest(unittest.TestCase):
 
     def test_normal_fast(self): self.scenario('normal')
     def test_shared_artwork_url_not_resent(self): self.scenario('shared_artwork_url')
+    def test_live_track_progress_refresh(self): self.scenario('live_track_progress')
+    def test_progress_refresh_preserves_fallback_track(self): self.scenario('fallback_track_progress')
     def test_live_removals_and_replay(self): self.scenario('live_removals')
     def test_pending_invalidates_immediately(self): self.scenario('pending')
     def test_absent_then_reconnect_sparse(self): self.scenario('absent')
