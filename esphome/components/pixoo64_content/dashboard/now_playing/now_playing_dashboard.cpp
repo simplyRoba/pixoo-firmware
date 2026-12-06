@@ -99,22 +99,14 @@ void NowPlayingDashboard::CancelPreparation(uint32_t now_ms) {
 
 Dashboard::PreparationState NowPlayingDashboard::GetPreparationState() const {
   return this->available() ? ClassifySnapshot_(this->source_->ReadSnapshot())
-                           : PreparationState::kUnavailable;
+                           : PreparationState::kShowLoaderNow;
 }
 
 Dashboard::PreparationState NowPlayingDashboard::ClassifySnapshot_(
     const pixoo::now_playing::NowPlayingSnapshot &snapshot) {
-  if (NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled))
-    return PreparationState::kReady;
-  using pixoo::now_playing::NowPlayingSourceState;
-  switch (snapshot.data.source_state) {
-    case NowPlayingSourceState::kOffline:
-    case NowPlayingSourceState::kStale:
-    case NowPlayingSourceState::kNoEntityData:
-      return PreparationState::kUnavailable;
-    default:
-      return PreparationState::kPreparing;
-  }
+  return NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled)
+             ? PreparationState::kReady
+             : PreparationState::kShowLoaderNow;
 }
 
 void NowPlayingDashboard::OnHide(uint32_t) {
@@ -153,7 +145,7 @@ class NowPlayingDashboard::ArtworkBridge final
 
 Dashboard::PreparationState NowPlayingDashboard::PrepareToShow(uint32_t now_ms) {
   if (!this->available())
-    return PreparationState::kUnavailable;
+    return PreparationState::kShowLoaderNow;
   const auto snapshot = this->source_->ReadSnapshot();
   const auto state = ClassifySnapshot_(snapshot);
   if (state != PreparationState::kReady)
@@ -162,7 +154,7 @@ Dashboard::PreparationState NowPlayingDashboard::PrepareToShow(uint32_t now_ms) 
   ArtworkBridge artwork(*this);
   this->first_frame_prepared_ = this->presentation_.PrepareInitial(snapshot.data, now_ms, artwork);
   if (!this->first_frame_prepared_)
-    return PreparationState::kPreparing;
+    return PreparationState::kShowLoaderNow;
   if (ShowsMetadata(snapshot.data)) {
     ESP_LOGD("pixoo64.now_playing", "artwork at entry: %s",
              !snapshot.data.has_artwork_identity ? "no cover supplied" :
@@ -341,6 +333,8 @@ void NowPlayingDashboard::Tick(uint32_t now_ms) {
     const auto snapshot = this->source_->ReadSnapshot();
     this->presentation_.Update(snapshot.data, now_ms, artwork);
   }
+  if (!this->HasPresentation())
+    return;
   this->UpdateTextLayout_(now_ms);
   this->RasterizeRows_();
 }

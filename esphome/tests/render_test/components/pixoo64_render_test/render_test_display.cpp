@@ -28,6 +28,7 @@
 #include "open_meteo_parser.h"
 #endif
 #include "light_entity_sync_test.h"
+#include "metadata_policy.h"
 #include "png.h"
 #include "pixoo_frame.h"
 #include "pixoo_output.h"
@@ -2482,10 +2483,10 @@ void RenderTestDisplay::setup() {
       using PreparationState = pixoo64::dashboard::Dashboard::PreparationState;
       StaticNowPlayingSource::SetCurrentRenderTime(17800);  // Disconnected.
       now_playing_lifecycle_valid &=
-          dashboard.GetPreparationState() == PreparationState::kUnavailable;
+          dashboard.GetPreparationState() == PreparationState::kShowLoaderNow;
       StaticNowPlayingSource::SetCurrentRenderTime(14500);  // Waiting for metadata.
       now_playing_lifecycle_valid &=
-          dashboard.GetPreparationState() == PreparationState::kPreparing && render(1, timing) &&
+          dashboard.GetPreparationState() == PreparationState::kShowLoaderNow && render(1, timing) &&
           source.eligible_true_count() == shows + 1;
       timing.minimized = false;
       now_playing_lifecycle_valid &= render(2, timing) &&
@@ -2744,7 +2745,7 @@ void RenderTestDisplay::setup() {
         NowPlayingData Data() const override { return current; }
         NowPlayingSnapshot ReadSnapshot() const override {
           ++reads;
-          const NowPlayingSnapshot snapshot{current, true};
+          const NowPlayingSnapshot snapshot{current, settled};
           if (replace_after_read) {
             current = replacement;
             replace_after_read = false;
@@ -2772,6 +2773,7 @@ void RenderTestDisplay::setup() {
         NowPlayingData replacement{};
         mutable bool replace_after_read{false};
         bool evict_before_copy{false};
+        bool settled{true};
         mutable uint32_t slot_revision{0};
         mutable int reads{0};
         mutable int copies{0};
@@ -2848,53 +2850,97 @@ void RenderTestDisplay::setup() {
       cold.set_label(dashboard.label());
       valid &= render_preparation(2100, cold.id().c_str());
       const auto named_loading_start = this->framebuffer_;
-      valid &= render_preparation(5100, cold.id().c_str());
-      const auto named_loading_deadline = this->framebuffer_;
-      valid &= render_preparation(5166, cold.id().c_str());
+      valid &= render_preparation(2166, cold.id().c_str());
       const auto named_loading_later = this->framebuffer_;
-      valid &= is_global_loading(named_loading_start) && is_global_loading(named_loading_deadline) &&
+      valid &= is_global_loading(named_loading_start) && is_global_loading(named_loading_later) &&
                same_loading_text(first_loading_frame, named_loading_start, kLoadTitleY, kLoadLabelY) &&
                !same_loading_text(first_loading_frame, named_loading_start, kLoadLabelY, kLoadTextEndY) &&
-               named_loading_deadline != named_loading_later;
-      this->content_controller_->HideBaseContent(5167);
+               named_loading_start != named_loading_later;
+      this->content_controller_->HideBaseContent(2167);
       cold.set_label("Forecast");
 
-      source.current = unknown;
-      const int unresolved_copies = source.copies;
-      valid &= render_preparation(5200, outgoing.id().c_str()) && render_music(5201) &&
-               is_solid(outgoing.color) && outgoing.services;
-      source.current = pending;
-      valid &= render_music(8200) && is_solid(outgoing.color) && outgoing.services &&
-               render_music(8201) && this->framebuffer_ == named_loading_deadline && !outgoing.services &&
-               render_music(8267) && this->framebuffer_ == named_loading_later &&
-               source.copies == unresolved_copies;
-      source.current = b;
-      source.slot_revision = 2;
-      valid &= render_music(8268) && this->framebuffer_ == second_pair;
-      this->content_controller_->HideBaseContent(8269);
+      // Model replay completion by a marker (warm) or quiet timer (cold).
+      for (const bool with_end : {true, false}) {
+        const uint32_t start = with_end ? 5201 : 6201;
+        NowPlayingMetadataPolicy policy;
+        const uint32_t replay_at = start - 60;
+        policy.Reset(true, 1, true, replay_at, &source.current);
+        policy.OnPlaybackState(PlaybackState::kPlaying, replay_at, nullptr);
+        policy.OnTitle("SECOND", 6, replay_at);
+        source.settled = with_end;
+        if (with_end) {
+          valid &= policy.ForcePublish(start - 1, &source.current) &&
+                   render_preparation(start - 1, outgoing.id().c_str()) && outgoing.services;
+        }
+        const int copies = source.copies;
+        valid &= render_music(start) && this->framebuffer_ == named_loading_start && !outgoing.services;
+        if (!with_end) {
+          source.settled = true;
+          valid &= policy.PublishIfDue(replay_at + NowPlayingMetadataPolicy::kQuietWindowMs,
+                                       &source.current);
+        }
+        valid &= !source.current.artwork_known && render_music(start + 66) &&
+                 this->framebuffer_ == named_loading_later && source.copies == copies;
+        policy.OnArtworkIdentity(true, b.artwork_identity, start + 67);
+        const uint32_t settled_at = start + 67 + NowPlayingMetadataPolicy::kQuietWindowMs;
+        valid &= policy.PublishIfDue(settled_at, &source.current) &&
+                 source.current.artwork_availability == ArtworkAvailability::kPending &&
+                 render_music(settled_at) && is_global_loading(this->framebuffer_) &&
+                 source.copies == copies;
+        valid &= policy.CompleteArtwork(source.current.artwork_identity, source.current.artwork_revision,
+                                        true, settled_at + 1, &source.current);
+        source.slot_revision = source.current.artwork_revision;
+        valid &= render_music(settled_at + 1) && !is_global_loading(this->framebuffer_) &&
+                 this->framebuffer_[0] == (source.current.artwork_revision == 1 ? 255 : 0) &&
+                 this->framebuffer_[2] == (source.current.artwork_revision == 1 ? 0 : 255) &&
+                 source.copies == copies + 1;
+        this->content_controller_->HideBaseContent(settled_at + 2);
+      }
 
       source.current = a;
-      source.slot_revision = 2;
-      valid &= render_music(8300) && this->framebuffer_ == named_loading_start;
-      this->content_controller_->HideBaseContent(8301);
-      valid &= render_preparation(8400, outgoing.id().c_str()) &&
-               render_music(8401) && is_solid(outgoing.color) && outgoing.services;
       source.slot_revision = 1;
       source.replace_after_read = true;
       source.evict_before_copy = true;
       const int outgoing_hides = outgoing.hide_count;
       const int stale_copies = source.copies;
-      const auto eligibility = source.eligibility;
-      valid &= render_music(11401) && this->framebuffer_ == named_loading_deadline && !outgoing.services &&
+      valid &= render_preparation(8400, outgoing.id().c_str()) && outgoing.services &&
+               render_music(8401) && this->framebuffer_ == named_loading_start && !outgoing.services &&
                outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 1;
       source.current = a;
-      valid &= render_music(11467) && this->framebuffer_ == named_loading_later &&
-               outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 2 &&
-               source.eligibility == eligibility;
+      valid &= render_music(8467) && this->framebuffer_ == named_loading_later &&
+               outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 2;
       source.current = b;
-      valid &= render_music(11468) && this->framebuffer_ == second_pair &&
-               source.copies == stale_copies + 3 && source.eligibility == eligibility;
-      this->content_controller_->HideBaseContent(11469);
+      valid &= render_music(8468) && this->framebuffer_ == second_pair && source.copies == stale_copies + 3;
+      this->content_controller_->HideBaseContent(8469);
+
+      for (const auto state : {NowPlayingSourceState::kReady, NowPlayingSourceState::kUnconfigured}) {
+        source.current = {};
+        source.current.source_state = state;
+        source.current.playback_state = PlaybackState::kIdle;
+        valid &= render_music(8500) && !is_global_loading(this->framebuffer_);
+        const auto status = this->framebuffer_;
+        source.current = unknown;
+        valid &= render_music(8501) && this->framebuffer_ == named_loading_start &&
+                 this->framebuffer_ != status;
+        source.current = pending;
+        valid &= render_music(8567) && this->framebuffer_ == named_loading_later;
+        source.current = b;
+        source.slot_revision = 2;
+        valid &= render_music(8568) && this->framebuffer_ == second_pair;
+        this->content_controller_->HideBaseContent(8569);
+      }
+
+      NowPlayingMetadataPolicy no_cover;
+      no_cover.Reset(true, 1, true, 8600, &source.current);
+      no_cover.OnPlaybackState(PlaybackState::kPlaying, 8600, nullptr);
+      no_cover.OnTitle("SECOND", 6, 8600);
+      no_cover.OnArtworkIdentity(false, 0, 8600);  // Explicit empty picture callback.
+      const int no_cover_copies = source.copies;
+      valid &= no_cover.ForcePublish(8600, &source.current) && source.current.artwork_known &&
+               !source.current.has_artwork_identity && render_music(8600) &&
+               !is_global_loading(this->framebuffer_) && this->framebuffer_ != second_pair &&
+               source.copies == no_cover_copies;
+      this->content_controller_->HideBaseContent(8601);
       dashboard.set_source(this->now_playing_source_);
       if (!valid) {
         std::printf("render test: FAILED now-playing first title/cover handoff\n");

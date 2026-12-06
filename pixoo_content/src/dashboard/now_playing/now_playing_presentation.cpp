@@ -24,6 +24,12 @@ bool TextChanged(const NowPlayingData &left, const NowPlayingData &right) {
                      left.artist.size) != 0;
 }
 
+bool ArtworkUnresolved(const NowPlayingData &data) {
+  return !data.artwork_known ||
+         (data.has_artwork_identity && data.artwork_availability != ArtworkAvailability::kReady &&
+          data.artwork_availability != ArtworkAvailability::kFailed);
+}
+
 uint8_t MixChannel(uint8_t from, uint8_t to, uint8_t amount) {
   return static_cast<uint8_t>(
       (static_cast<uint32_t>(from) * (255u - amount) +
@@ -121,7 +127,8 @@ uint8_t NowPlayingPresentation::DesiredDim_(const NowPlayingData &data) {
 bool NowPlayingPresentation::PrepareInitial(const NowPlayingData &snapshot, uint32_t now_ms,
                                             NowPlayingPresentationArtwork &artwork) {
   this->OnShow();
-  if (!this->InitializeVisual_(snapshot, VisualKey_(snapshot), artwork, true))
+  if ((ShowsMetadata(snapshot) && ArtworkUnresolved(snapshot)) ||
+      !this->InitializeVisual_(snapshot, VisualKey_(snapshot), artwork, true))
     return false;
   this->snapshot_ = snapshot;
   this->AdvanceDim_(now_ms);
@@ -200,6 +207,8 @@ void NowPlayingPresentation::StartArtworkTransition_(
     // do not let an obsolete artwork reference block a status screen.
     if (!ShowsMetadata(data))
       this->StartIdentityTransition_(data, visual_key, now_ms, artwork);
+    else if (!ShowsMetadata(this->displayed_))
+      this->initialized_ = false;
     return;
   }
   this->buffer_info_[this->transition_buffer_] = {
@@ -339,13 +348,20 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
   const uint64_t desired_key = VisualKey_(this->snapshot_);
   const bool transitioning = this->transition_kind_ != TransitionKind::kNone;
   const auto &retained = transitioning ? this->transition_from_data_ : this->displayed_;
+  const bool active = ShowsMetadata(snapshot);
+  const bool unresolved_artwork = active &&
+      (ArtworkUnresolved(snapshot) ||
+       (snapshot.source_state == NowPlayingSourceState::kStale && snapshot.artwork_pending_at_stale));
+  if (unresolved_artwork && (!this->initialized_ || !ShowsMetadata(retained))) {
+    if (transitioning)
+      this->CancelTransition_();
+    this->initialized_ = false;
+    return;
+  }
   if (!this->initialized_) {
-    this->InitializeVisual_(snapshot, desired_key, artwork, false);
-  } else if (snapshot.source_state == NowPlayingSourceState::kStale &&
-             snapshot.has_artwork_identity &&
-             (snapshot.artwork_pending_at_stale ||
-              snapshot.artwork_availability == ArtworkAvailability::kPending) &&
-             ShowsMetadata(retained)) {
+    if (!this->InitializeVisual_(snapshot, desired_key, artwork, active))
+      return;
+  } else if (unresolved_artwork && snapshot.source_state == NowPlayingSourceState::kStale) {
     // Restore the coherent front before freezing it. A completion during the
     // outage can change artwork availability, but not the retained track.
     if (transitioning)
@@ -373,10 +389,6 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
       const auto availability = snapshot.artwork_availability;
       const bool ready_artwork =
           snapshot.has_artwork_identity && availability == ArtworkAvailability::kReady;
-      const bool unresolved_artwork =
-          snapshot.source_state == NowPlayingSourceState::kReady && ShowsMetadata(snapshot) &&
-          (!snapshot.artwork_known ||
-           (snapshot.has_artwork_identity && !ready_artwork && availability != ArtworkAvailability::kFailed));
       if (unresolved_artwork) {
         if (this->displayed_.source_state == NowPlayingSourceState::kStale) {
           this->displayed_.publication_time_ms = now_ms;

@@ -20,6 +20,7 @@ class NowPlayingDashboard final : public Dashboard {
   void CancelPreparation(uint32_t now_ms) override;
   PreparationState GetPreparationState() const override;
   PreparationState PrepareToShow(uint32_t now_ms) override;
+  bool HasPresentation() const override { return this->available() && this->presentation_.Initialized(); }
   void OnHide(uint32_t now_ms) override;
   void SetVisibleServices(bool enabled, uint32_t now_ms) override;
   void Tick(uint32_t now_ms) override;

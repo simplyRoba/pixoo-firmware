@@ -400,7 +400,6 @@ void HomeAssistantMediaSource::ResetState_(uint32_t now_ms) {
   this->initial_snapshot_started_ = false;
   this->initial_snapshot_complete_ = false;
   this->initial_root_seen_ = false;
-  this->initial_track_may_have_changed_ = false;
   this->initial_root_state_ = pixoo::now_playing::PlaybackState::kUnknown;
   this->initial_fields_seen_ = 0;
   this->initial_root_received_ms_ = 0;
@@ -470,7 +469,7 @@ void HomeAssistantMediaSource::RegisterSubscriptions_() {
       });
   this->api_server_->get_home_assistant_state(
       entity, "supported_features",
-      [this](StringRef) { this->CompleteInitialSnapshot_(true); });
+      [this](StringRef) { this->CompleteInitialSnapshot_(); });
   this->subscriptions_registered_ = true;
 }
 
@@ -495,18 +494,14 @@ void HomeAssistantMediaSource::BeginInitialSnapshot_() {
 void HomeAssistantMediaSource::MarkInitialField_(InitialField field) {
   this->BeginInitialSnapshot_();
   if (this->initial_snapshot_started_ && !this->initial_snapshot_complete_) {
-    // Repeated track fields can be live updates interleaved with the sweep.
-    constexpr uint8_t kTrackFields = kContentId | kTitle | kArtist | kDuration;
-    if ((this->initial_fields_seen_ & field & kTrackFields) != 0)
-      this->initial_track_may_have_changed_ = true;
     this->initial_fields_seen_ |= static_cast<uint8_t>(field);
     this->initial_last_update_ms_ = millis();
   }
 }
 
-void HomeAssistantMediaSource::CompleteInitialSnapshot_(bool sweep_ended) {
-  // An end callback has no track ID. Once the sweep is closed, it cannot
-  // resolve omitted artwork for the live metadata that follows it.
+void HomeAssistantMediaSource::CompleteInitialSnapshot_() {
+  // The replay marker settles metadata, not artwork. Only a picture callback
+  // can distinguish a supplied empty value from an omitted attribute.
   if (!this->configured_ || !this->initial_snapshot_started_ ||
       !this->initial_root_seen_)
     return;
@@ -523,12 +518,8 @@ void HomeAssistantMediaSource::CompleteInitialSnapshot_(bool sweep_ended) {
     this->OnPosition_({});
   if ((this->initial_fields_seen_ & kPositionUpdatedAt) == 0)
     this->OnPositionUpdatedAt_({});
-  if ((this->initial_fields_seen_ & kEntityPicture) == 0) {
-    if (sweep_ended && !this->initial_track_may_have_changed_)
-      this->OnEntityPicture_({});
-    else
-      this->ClearDesiredArtwork_();
-  }
+  if ((this->initial_fields_seen_ & kEntityPicture) == 0)
+    this->ClearDesiredArtwork_();
   pixoo::now_playing::NowPlayingData data;
   if (this->policy_.ForcePublish(millis(), &data))
     this->Publish_(data);
@@ -555,7 +546,6 @@ void HomeAssistantMediaSource::SetTransportConnected_(bool connected,
     this->initial_snapshot_started_ = false;
     this->initial_snapshot_complete_ = false;
     this->initial_root_seen_ = false;
-    this->initial_track_may_have_changed_ = false;
     this->initial_root_state_ = pixoo::now_playing::PlaybackState::kUnknown;
     this->initial_fields_seen_ = 0;
     this->initial_root_received_ms_ = 0;
@@ -575,7 +565,7 @@ void HomeAssistantMediaSource::loop() {
   if (this->initial_snapshot_started_ && this->initial_root_seen_ &&
       (now_ms - this->initial_last_update_ms_ >= kInitialSnapshotQuietMs ||
        now_ms - this->initial_root_received_ms_ >= kInitialSnapshotMaxDelayMs))
-    this->CompleteInitialSnapshot_(false);
+    this->CompleteInitialSnapshot_();
   if (this->connected_grace_active_ &&
       now_ms - this->connected_since_ms_ >= kInitialConnectedGraceMs) {
     this->connected_grace_active_ = false;
@@ -1128,8 +1118,6 @@ void HomeAssistantMediaSource::OnSubscriptionRoot_(StringRef value) {
         pixoo::now_playing::ParsePlaybackState(value.c_str(), value.size());
     if (!this->initial_root_seen_)
       this->initial_root_received_ms_ = now_ms;
-    else
-      this->initial_track_may_have_changed_ = true;
     this->initial_root_seen_ = true;
     this->initial_last_update_ms_ = now_ms;
     return;

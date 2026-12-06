@@ -292,14 +292,15 @@ static void test_presentation_equal_content_adopts_identity() {
 }
 static void test_presentation_copy_failure_and_recovery() {
   Model m; Artwork a; a.success = false;
-  m.Update(Data(), 0, a); IsKind(m, Kind::kNone);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(Model::BufferKind::kPlaceholder), static_cast<int>(m.Front().kind));
-  m.Update(Data(), 10, a); // Keep the existing fallback while the copy misses.
-  IsKind(m, Kind::kNone);
+  m.Update(Data(), 0, a);
+  TEST_ASSERT_FALSE(m.Initialized());
+  m.Update(Data(), 10, a);
+  TEST_ASSERT_FALSE(m.Initialized());
   TEST_ASSERT_EQUAL_INT(2, a.copies);
-  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
-  a.success = true; m.Update(Data(), 20, a); IsKind(m, Kind::kArtwork);
-  m.Update(Data(), 720, a);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+  a.success = true; m.Update(Data(), 20, a);
+  TEST_ASSERT_TRUE(m.Initialized());
+  IsKind(m, Kind::kNone);
   TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
 }
 static void test_presentation_retains_track_when_ready_artwork_copy_misses() {
@@ -527,6 +528,18 @@ static void test_presentation_hide_reentry() {
 }
 static void test_presentation_prepare_requires_matching_pixels_or_resolved_fallback() {
   Model m; Artwork a; auto data = Data();
+  for (const bool has_reference : {false, true}) {
+    data.artwork_known = has_reference;
+    data.has_artwork_identity = has_reference;
+    data.artwork_availability = has_reference ? ArtworkAvailability::kPending : ArtworkAvailability::kNone;
+    TEST_ASSERT_FALSE(m.PrepareInitial(data, 0, a));
+    m.Update(data, 0, a);
+    TEST_ASSERT_FALSE(m.Initialized());
+  }
+  TEST_ASSERT_EQUAL_INT(0, a.copies);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+
+  data = Data();
   a.success = false;
   TEST_ASSERT_FALSE(m.PrepareInitial(data, 0, a));
   TEST_ASSERT_FALSE(m.Initialized());

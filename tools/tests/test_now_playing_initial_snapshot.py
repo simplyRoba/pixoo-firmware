@@ -126,7 +126,7 @@ HARNESS = r'''
   NowPlayingData published{};
   void RegisterSubscriptions_(); void OnApiClientConnected(const std::string &);
   void BeginInitialSnapshot_();
-  void CompleteInitialSnapshot_(bool); void MarkInitialField_(InitialField);
+  void CompleteInitialSnapshot_(); void MarkInitialField_(InitialField);
   void SetTransportConnected_(bool, uint32_t); void ResetState_(uint32_t);
   void loop(); bool SnapshotSettled() const; void UpdateSettled_();
   void ConsumeArtworkVisibility_() {}
@@ -254,6 +254,7 @@ static void pending_invalidates_immediately() {
   const auto after = s.ReadSnapshot();
   assert(after.settled && std::string(after.data.title.bytes) == "Changed");
 }
+static void unknown_artwork(HomeAssistantMediaSource &s);
 static void absent_then_reconnect() {
   FakeAPI api; HomeAssistantMediaSource s; init(s,api); api.sweep();
   now_ms = 6000; s.loop(); assert(!s.SnapshotSettled());
@@ -271,8 +272,7 @@ static void absent_then_reconnect() {
   api.sweep();
   assert(s.initial_snapshot_complete_);
   assert(s.published.title.size == 0 && s.published.artist.size == 0);
-  assert(s.published.artwork_known && !s.published.has_artwork_identity);
-  gate(s,true);
+  unknown_artwork(s);
 }
 static void reconnect_with_other_subscriber() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
@@ -286,8 +286,8 @@ static void reconnect_with_other_subscriber() {
   api.attributes.erase("entity_picture");
   api.sweep();
   assert(s.initial_snapshot_complete_);
-  assert(s.published.artist.size == 0 && !s.published.has_artwork_identity);
-  gate(s,true);
+  assert(s.published.artist.size == 0);
+  unknown_artwork(s);
   s.OnApiClientConnected("Home Assistant");
   api.exists = false; api.sweep(); s.loop();
   now_ms += kInitialSnapshotMaxDelayMs; s.loop();
@@ -346,10 +346,14 @@ static void unknown_artwork(HomeAssistantMediaSource &s) {
   assert(s.published.artwork_availability == ArtworkAvailability::kNone);
   assert(!NowPlayingPresentation::ReadyToShow(s.published, s.SnapshotSettled()));
 }
-static void late_picture() {
+static void late_picture(bool with_end) {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
-  api.attributes.erase("entity_picture"); api.live();
-  now_ms = kInitialSnapshotQuietMs; s.loop(); unknown_artwork(s);
+  api.attributes.erase("entity_picture");
+  if (!with_end) api.attributes.erase("supported_features");
+  api.sweep();
+  assert(s.initial_snapshot_complete_ == with_end);
+  if (!with_end) { now_ms = kInitialSnapshotQuietMs; s.loop(); }
+  unknown_artwork(s);
   api.attributes["media_position"] = "6"; api.live();
   now_ms += kInitialSnapshotQuietMs; s.loop(); unknown_artwork(s);
   api.attributes["entity_picture"] = "/synthetic-art"; api.live();
@@ -382,16 +386,12 @@ static void reconnect_late_picture() {
   ready_art(s); gate(s,true);
 }
 static void confirmed_absence() {
-  for (const bool explicit_empty : {false, true}) {
+  for (const bool with_end : {false, true}) {
     FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
-    if (explicit_empty) {
-      api.attributes["entity_picture"] = "";
-      api.attributes.erase("supported_features");
-    } else {
-      api.attributes.erase("entity_picture");
-    }
+    api.attributes["entity_picture"] = "";
+    if (!with_end) api.attributes.erase("supported_features");
     api.sweep();
-    assert(s.initial_snapshot_complete_ == !explicit_empty);
+    assert(s.initial_snapshot_complete_ == with_end);
     now_ms += kInitialSnapshotQuietMs; s.loop(); gate(s,true);
     assert(s.published.artwork_known && !s.published.has_artwork_identity);
     api.attributes["media_position"] = "6"; api.live();
@@ -504,7 +504,8 @@ int main(int argc, char **argv) {
   else if (name == "wrap") wrap();
   else if (name == "unavailable") unavailable();
   else if (name == "artwork") artwork_gate();
-  else if (name == "late_picture") late_picture();
+  else if (name == "late_picture_after_quiet") late_picture(false);
+  else if (name == "late_picture_after_end") late_picture(true);
   else if (name == "reconnect_late_picture") reconnect_late_picture();
   else if (name == "confirmed_absence") confirmed_absence();
   else if (name == "delayed_end") delayed_end();
@@ -525,8 +526,7 @@ class InitialSnapshotTest(unittest.TestCase):
         enum = unique(r'  enum InitialField : uint8_t \{.*?^  \};', header).group()
         names = ['policy_', 'configured_', 'subscriptions_registered_', 'transport_connected_',
                  'connected_grace_active_', 'initial_snapshot_started_', 'initial_snapshot_complete_',
-                 'initial_root_seen_', 'initial_track_may_have_changed_',
-                 'initial_fields_seen_', 'initial_root_state_',
+                 'initial_root_seen_', 'initial_fields_seen_', 'initial_root_state_',
                  'initial_root_received_ms_', 'initial_last_update_ms_',
                  'connected_since_ms_', 'config_revision_', 'position_context_allowed_',
                  'raw_position_pending_content_id_', 'content_id_observed_', 'has_explicit_content_id_',
@@ -577,7 +577,8 @@ class InitialSnapshotTest(unittest.TestCase):
     def test_clock_wrap(self): self.scenario('wrap')
     def test_unavailable_then_active(self): self.scenario('unavailable')
     def test_pending_artwork_still_blocks(self): self.scenario('artwork')
-    def test_late_picture_blocks_until_ready(self): self.scenario('late_picture')
+    def test_late_picture_after_quiet(self): self.scenario('late_picture_after_quiet')
+    def test_late_picture_after_end(self): self.scenario('late_picture_after_end')
     def test_reconnect_late_picture(self): self.scenario('reconnect_late_picture')
     def test_confirmed_absence(self): self.scenario('confirmed_absence')
     def test_delayed_end_at_or_after_deadline(self): self.scenario('delayed_end')

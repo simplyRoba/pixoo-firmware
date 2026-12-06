@@ -485,6 +485,7 @@ void ContentController::HideVisible_(uint32_t now_ms) {
 void ContentController::BeginPreparation_(Dashboard *dashboard, uint32_t now_ms) {
   this->pending_ = dashboard;
   this->pending_started_ms_ = now_ms;
+  this->loading_frame_drawn_ = false;
 }
 
 void ContentController::CancelPending_(uint32_t now_ms) {
@@ -823,6 +824,7 @@ bool ContentController::RenderContent(
         this->capture_visible_.store(ready, std::memory_order_release);
         this->visible_->OnShow(now_ms);
       } else if (state == Dashboard::PreparationState::kUnavailable ||
+                 state == Dashboard::PreparationState::kShowLoaderNow ||
                  now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs) {
         this->HideVisible_(now_ms);
       }
@@ -843,9 +845,13 @@ bool ContentController::RenderContent(
         }
       }
     }
-    if (this->visible_ == nullptr && this->pending_ != nullptr)
-      this->DrawLoading_(now_ms - this->pending_started_ms_,
-                         this->pending_->label().c_str());
+    if (this->visible_ == nullptr && this->pending_ != nullptr) {
+      this->DrawLoading_(now_ms - this->pending_started_ms_, this->pending_->label().c_str());
+      if (!this->loading_frame_drawn_) {
+        this->loading_frame_drawn_ = true;
+        ESP_LOGD(TAG, "Loading frame drawn: %s", this->pending_->label().c_str());
+      }
+    }
   } else if (!base_visible) {
     this->framebuffer_->Clear();
   }
