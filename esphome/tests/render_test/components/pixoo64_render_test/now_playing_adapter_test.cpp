@@ -632,9 +632,23 @@ static void test_artwork_urls() {
       base, std::strlen(base), same_absolute, std::strlen(same_absolute),
       &equivalent_absolute));
   TEST_ASSERT_EQUAL_STRING(output.c_str(), equivalent_absolute.c_str());
-  const char *absolute = "http://art.invalid/path?sig=opaque";
-  TEST_ASSERT_TRUE(cfg::ResolveArtworkUrl(base, std::strlen(base), absolute, std::strlen(absolute), &output));
-  TEST_ASSERT_EQUAL_STRING(absolute, output.c_str());
+  const char *http_base = "http://panel.invalid/prefix";
+  const char *http_cover = "http://art.invalid/path?sig=opaque";
+  const char *https_cover = "https://art.invalid/path?sig=opaque";
+  const auto resolve = [&](const char *base_url, const char *cover) {
+    return cfg::ResolveArtworkUrl(base_url, std::strlen(base_url), cover, std::strlen(cover), &output);
+  };
+  TEST_ASSERT_FALSE(resolve(base, http_cover));
+  TEST_ASSERT_FALSE(resolve(base, "http://panel.invalid/prefix/cover"));
+  TEST_ASSERT_FALSE(resolve("", http_cover));
+  TEST_ASSERT_TRUE(resolve(http_base, http_cover));
+  TEST_ASSERT_EQUAL_STRING(http_cover, output.c_str());
+  TEST_ASSERT_TRUE(resolve(http_base, relative));
+  TEST_ASSERT_EQUAL_STRING("http://panel.invalid/prefix/api/art?sig=opaque&cache=1", output.c_str());
+  for (const char *from : {base, http_base}) {
+    TEST_ASSERT_TRUE(resolve(from, https_cover));
+    TEST_ASSERT_EQUAL_STRING(https_cover, output.c_str());
+  }
   for (const char *value : {"//art.invalid/a", "https://user@art.invalid/a", "https://art.invalid/a#x",
                             "ftp://art.invalid/a", "relative/a"})
     TEST_ASSERT_FALSE(cfg::ResolveArtworkUrl(base, std::strlen(base), value, std::strlen(value), &output));

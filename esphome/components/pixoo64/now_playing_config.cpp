@@ -81,17 +81,16 @@ struct ParsedUrl {
   size_t path_end{0};
   size_t query_start{0};
   bool has_query{false};
+  bool https{false};
 };
 
 bool ParseAbsoluteHttpUrl(const char *value, size_t size, bool allow_query,
                           ParsedUrl *parsed) {
   if (value == nullptr || parsed == nullptr || size == 0 || HasUnsafeByte(value, size))
     return false;
-  const char *scheme_end = nullptr;
-  if (size >= 7 && std::memcmp(value, "http://", 7) == 0) scheme_end = value + 7;
-  if (size >= 8 && std::memcmp(value, "https://", 8) == 0) scheme_end = value + 8;
-  if (scheme_end == nullptr) return false;
-  const size_t authority_start = static_cast<size_t>(scheme_end - value);
+  const bool https = size >= 8 && std::memcmp(value, "https://", 8) == 0;
+  if (!https && (size < 7 || std::memcmp(value, "http://", 7) != 0)) return false;
+  const size_t authority_start = https ? 8 : 7;
   size_t authority_end = authority_start;
   while (authority_end < size && value[authority_end] != '/' &&
          value[authority_end] != '?' && value[authority_end] != '#')
@@ -132,6 +131,7 @@ bool ParseAbsoluteHttpUrl(const char *value, size_t size, bool allow_query,
       query_start = i;
     }
   }
+  parsed->https = https;
   parsed->authority_end = authority_end;
   parsed->query_start = query_start;
   parsed->has_query = query_start != size;
@@ -226,6 +226,12 @@ bool ResolveArtworkUrl(const char *base_url, size_t base_url_size,
     return false;
   ParsedUrl parsed;
   if (ParseAbsoluteHttpUrl(entity_picture, entity_picture_size, true, &parsed)) {
+    if (!parsed.https) {
+      ParsedUrl base;
+      if (base_url_size > kMaxHomeAssistantUrlBytes ||
+          !ParseAbsoluteHttpUrl(base_url, base_url_size, false, &base) || base.https)
+        return false;
+    }
     resolved->assign(entity_picture, entity_picture_size);
     return true;
   }

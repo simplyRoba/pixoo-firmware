@@ -39,8 +39,8 @@ bool MakeConfigRecord(const char *entity_id, size_t entity_id_size,
 bool NormalizeHomeAssistantUrl(const char *value, size_t size,
                                std::string *normalized);
 
-// Resolves a validated Home Assistant entity_picture URL. Absolute HTTP(S)
-// values retain their query, while one-slash relative paths append to base_url.
+// Absolute artwork URLs retain their query; plain HTTP requires an HTTP base.
+// One-slash relative paths append to the normalized base URL.
 bool ResolveArtworkUrl(const char *base_url, size_t base_url_size,
                        const char *entity_picture, size_t entity_picture_size,
                        std::string *resolved);
