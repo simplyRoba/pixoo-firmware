@@ -128,6 +128,7 @@ class EspHomeConfigTest(unittest.TestCase):
         self.assertIn("->set_power_frequency_hz(1000);", generated)
         self.assertNotIn("panel_power_output", generated)
         self.assertIn("buzzer_output->set_channel(0);", generated)
+        self.assertIn("panel_sound_player->set_output(buzzer_output, 0);", generated)
 
     def test_dashboard_catalog_and_legacy_options(self):
         script = """
@@ -699,6 +700,13 @@ for field in ('options', 'legacy_options'):
                 "    channel: 0  # classic ESP32 high-speed channel 0; independent of panel power\n",
                 "",
                 "LEDC outputs must specify a channel with Pixoo64 panel power",
+            ),
+            (
+                "buzzer output cannot reach zero duty",
+                "esphome/buzzer.yaml",
+                "    id: buzzer_output\n",
+                "    id: buzzer_output\n    min_power: 10%\n",
+                "Pixoo64 RTTTL requires a non-inverted, non-dithered LEDC output",
             ),
             (
                 "equalizer microphone wiring",

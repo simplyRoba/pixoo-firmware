@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "driver/ledc.h"
+
 #include "esphome/core/log.h"
 
 namespace esphome::pixoo64::adapters {
@@ -84,6 +86,19 @@ void RtttlSoundPlayer::Play(pixoo::Sound sound) {
 void RtttlSoundPlayer::Stop() {
   if (this->rtttl_ != nullptr && this->rtttl_->is_playing())
     this->rtttl_->stop();
+}
+
+bool RtttlSoundPlayer::StopAndService() {
+  this->Stop();
+  if (this->output_ == nullptr) return false;
+  // ESPHome can defer the zero-duty write while a previous update is pending.
+  // Service the LEDC output directly: the main loop will not run during OTA.
+  if (this->output_->is_in_loop_state()) this->output_->loop();
+  const auto mode = this->channel_ < 8 ? LEDC_HIGH_SPEED_MODE : LEDC_LOW_SPEED_MODE;
+  const auto channel = static_cast<ledc_channel_t>(this->channel_ % 8);
+  // Idle means ESPHome has no deferred write; the hardware readback confirms
+  // the zero duty has latched at a PWM cycle boundary.
+  return this->output_->is_idle() && ledc_get_duty(mode, channel) == 0;
 }
 
 void RtttlSoundPlayer::on_shutdown() {

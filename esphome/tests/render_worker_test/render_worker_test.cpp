@@ -13,6 +13,7 @@
 #include "esphome/core/hal.h"
 #include "light_entity_sync.h"
 #include "light_state_publication_guard.h"
+#include "ota_sound_barrier.h"
 #include "pixoo64.h"
 #include "render_worker.h"
 #include "snapshot_buffer.h"
@@ -806,6 +807,61 @@ void test_update_barrier() {
   join_tasks();
 }
 
+struct SimulatedBuzzer {
+  bool sounding = true;
+  bool zero_duty_latched = false;
+  unsigned plays = 0;
+  unsigned stops = 0;
+
+  void Play() { ++plays; sounding = true; }
+  bool StopAndService() {
+    ++stops;
+    if (zero_duty_latched) sounding = false;
+    return !sounding;
+  }
+};
+
+void test_update_drains_queued_play_before_silencing_buzzer(bool stopped) {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    SimulatedBuzzer buzzer;
+    // The startup Play stays queued until the main task's final OTA drain.
+    assert(worker.Start({}, "default", {}));
+    advance(1100);
+    wait_for([] { return probe->present > 0; });
+    if (stopped) {
+      worker.RequestStop();
+      poll([&] { return worker.IsStopped(); });
+    } else {
+      assert(worker.RequestFirmwareUpdate(42));
+      poll([&] { return worker.State().update_completed_sequence == 42; });
+    }
+    auto drain_outputs = [&] {
+      WorkerOutput output;
+      while (worker.ReadOutput(&output)) {
+        if (output.kind != WorkerOutputKind::kSoundPlay) continue;
+        assert(buzzer.stops == 0);
+        buzzer.Play();
+      }
+    };
+    assert(!ServiceOtaSound(drain_outputs, &buzzer));
+    assert(buzzer.plays == 1 && buzzer.stops == 1 && buzzer.sounding);
+    buzzer.zero_duty_latched = true;
+    assert(ServiceOtaSound(drain_outputs, &buzzer));
+    assert(buzzer.plays == 1 && !buzzer.sounding);
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_update_silences_buzzer_without_worker() {
+  SimulatedBuzzer buzzer;
+  buzzer.zero_duty_latched = true;
+  assert(ServiceOtaSound([] {}, &buzzer));
+  assert(buzzer.stops == 1 && !buzzer.sounding);
+}
+
 void test_reboot_control_during_update() {
   Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
   {
@@ -1010,6 +1066,9 @@ int main() {
   test_reboot_with_full_output_fifo(false); test_reboot_with_full_output_fifo(true);
   test_factory_reset_with_full_output_fifo(); test_update_retains_blocked_output();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
+  test_update_drains_queued_play_before_silencing_buzzer(false);
+  test_update_drains_queued_play_before_silencing_buzzer(true);
+  test_update_silences_buzzer_without_worker();
   test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();
   std::cout << "render worker threaded tests passed; sizeof(WorkerCommand)=" << sizeof(WorkerCommand) << "; sizeof(RenderWorker)=" << sizeof(RenderWorker) << "\n";
 }

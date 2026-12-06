@@ -26,6 +26,7 @@ namespace esphome::pixoo64 {
 
 namespace adapters {
 class MicrophoneAdapter;
+class RtttlSoundPlayer;
 }
 
 class TimingButton final : public button::Button {
@@ -54,7 +55,7 @@ class FirmwareAppComponent final : public PollingComponent,
     this->panel_component_ = panel_component;
   }
   void set_renderer(pixoo::RenderPort *renderer) { this->renderer_ = renderer; }
-  void set_sound_player(pixoo::SoundPlayer *sound_player) {
+  void set_sound_player(adapters::RtttlSoundPlayer *sound_player) {
     this->sound_player_ = sound_player;
   }
   void set_microphone(adapters::MicrophoneAdapter *microphone) {
@@ -159,7 +160,7 @@ class FirmwareAppComponent final : public PollingComponent,
   pixoo::PanelPort *panel_{nullptr};
   Component *panel_component_{nullptr};
   pixoo::RenderPort *renderer_{nullptr};
-  pixoo::SoundPlayer *sound_player_{nullptr};
+  adapters::RtttlSoundPlayer *sound_player_{nullptr};
   adapters::MicrophoneAdapter *microphone_{nullptr};
   light::LightState *light_{nullptr};
   select::Select *dashboard_select_{nullptr};

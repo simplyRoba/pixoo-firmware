@@ -1,5 +1,6 @@
 import esphome.codegen as cg
 from esphome import automation, pins
+from esphome.core import CORE
 from esphome.components import (
     api,
     binary_sensor,
@@ -29,8 +30,10 @@ from esphome.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_INITIAL_OPTION,
+    CONF_MIN_POWER,
     CONF_NUMBER,
     CONF_OPTIONS,
+    CONF_OUTPUT,
     CONF_PIN,
     CONF_PLATFORM,
     CONF_SAMPLE_RATE,
@@ -636,6 +639,35 @@ def validate_panel_power_timer(config):
     return config
 
 
+def _rtttl_output_id(full_config, sound_config):
+    rtttl_path = full_config.get_path_for_id(sound_config[CONF_SOUND_RTTTL])[:-1]
+    return full_config.get_config_for_path(rtttl_path).get(CONF_OUTPUT)
+
+
+def validate_sound_output(config):
+    if CONF_SOUND not in config:
+        return config
+    full_config = fv.full_config.get()
+    output_id = _rtttl_output_id(full_config, config[CONF_SOUND])
+    if output_id is None:
+        raise cv.Invalid("Pixoo64 RTTTL requires an LEDC output")
+    output_path = full_config.get_path_for_id(output_id)[:-1]
+    output_config = full_config.get_config_for_path(output_path)
+    if output_config.get(CONF_PLATFORM) != "ledc":
+        raise cv.Invalid("Pixoo64 RTTTL requires an LEDC output")
+    if (
+        output_config.get(CONF_INVERTED, False)
+        or output_config[CONF_PIN].get(CONF_INVERTED, False)
+        or output_config.get("dithering", False)
+        or (output_config.get(CONF_MIN_POWER, 0) and not output_config.get("zero_means_zero"))
+    ):
+        raise cv.Invalid(
+            "Pixoo64 RTTTL requires a non-inverted, non-dithered LEDC output "
+            "that can reach zero duty"
+        )
+    return config
+
+
 def _selected_content_renderer(config):
     full_config = fv.full_config.get()
     renderer_path = full_config.get_path_for_id(config[CONF_RENDERER])[:-1]
@@ -828,6 +860,7 @@ def validate_button_inputs(config):
 
 FINAL_VALIDATE_SCHEMA = cv.All(
     validate_panel_power_timer,
+    validate_sound_output,
     validate_renderer_wiring,
     validate_now_playing_renderer,
     validate_dashboard_select,
@@ -980,6 +1013,12 @@ async def to_code(config):
                 await cg.get_variable(sound_config[CONF_SOUND_RTTTL])
             )
         )
+        output_id = _rtttl_output_id(CORE.config, sound_config)
+        output_path = CORE.config.get_path_for_id(output_id)[:-1]
+        output_config = CORE.config.get_config_for_path(output_path)
+        cg.add(sound_player.set_output(
+            await cg.get_variable(output_id), output_config[CONF_CHANNEL]
+        ))
         if CONF_SOUND_ENABLE_SWITCH in sound_config:
             cg.add(
                 sound_player.set_enable_switch(

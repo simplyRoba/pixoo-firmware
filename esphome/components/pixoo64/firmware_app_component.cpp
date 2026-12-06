@@ -1,6 +1,8 @@
 #include "firmware_app_component.h"
 #include "microphone_adapter.h"
+#include "ota_sound_barrier.h"
 #include "pixoo64.h"
+#include "rtttl_sound_player.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -291,16 +293,17 @@ void FirmwareAppComponent::BeginFirmwareUpdate() {
       }
     }
     if (!microphone_stopped) microphone_stopped = microphone_->StopAndService();
-    if (worker_quiet && microphone_stopped) {
-      if (worker_needs_pause) DrainOutputs_();
+    if (worker_quiet && microphone_stopped &&
+        ServiceOtaSound([this] { DrainOutputs_(); }, sound_player_))
       return;
-    }
     delay(1);
   }
   if (!worker_quiet)
     ESP_LOGE(TAG, "worker did not acknowledge OTA pause; restarting before flash write");
   if (!microphone_stopped)
     ESP_LOGE(TAG, "microphone did not stop for OTA; restarting before flash write");
+  if (worker_quiet && microphone_stopped)
+    ESP_LOGE(TAG, "buzzer did not stop for OTA; restarting before flash write");
   esp_restart();
   std::abort();
 }
