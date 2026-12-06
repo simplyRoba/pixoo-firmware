@@ -84,7 +84,7 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
     source = (TEST_DIR / "render_test.yaml").read_text(encoding="utf-8")
     head = source[: source.index("\nhost:\n")]
     head = head.replace("name: pixoo64-render-test", f"name: {BUILD_NAME}")
-    out = [head, "\nhost:\n", YAML_PREAMBLE, "\npixoo64_render_test:\n"]
+    out = [head, "\nhost:\njson:\n", YAML_PREAMBLE, "\npixoo64_render_test:\n"]
     for shot in shots:
         out.append(
             f"""  - id: src_{shot.name}
@@ -94,7 +94,8 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
     humidity: 60
     high: {shot.temperature + 3}
     low: {shot.temperature - 5}
-    start_hour: 14
+    day_epoch: {shot.epoch // 86400 * 86400}
+    start_hour: {shot.epoch // 3600 % 24}
     forecast_temperatures: [{shot.temperature}, {shot.temperature}, {shot.temperature}]
     location:
       latitude: {BERLIN_CITY_CENTER_LATITUDE}

@@ -22,6 +22,9 @@
 #include "dashboard/weather/weather_model.h"
 #include "esphome/components/pixoo64_content/blend_canvas.h"
 #include "esphome/core/wake.h"
+#ifdef USE_JSON
+#include "open_meteo_parser.h"
+#endif
 #include "png.h"
 #include "pixoo_frame.h"
 #include "pixoo_output.h"
@@ -356,7 +359,10 @@ bool CheckWeatherSnapshot() {
   model.set_source(&source);
   auto view = model.BuildView();
   bool valid = source.snapshot_reads == 1 && source.legacy_reads == 0 &&
-               view.has_temperature && view.temperature == 23;
+               view.has_temperature && view.temperature == 23 &&
+               view.coverage_label != nullptr &&
+               std::strcmp(view.coverage_label, "NO CLOCK") == 0 &&
+               !view.hours[0].valid && !view.sky.valid && view.time_text.empty();
   source.available = false;
   view = model.BuildView();
   valid &= source.snapshot_reads == 2 && source.legacy_reads == 0 &&
@@ -365,6 +371,92 @@ bool CheckWeatherSnapshot() {
               valid ? "ok" : "FAILED");
   return valid;
 }
+
+#if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
+bool CheckWeatherTimestamps() {
+  class Source final : public pixoo::WeatherSource {
+   public:
+    void RequestRefresh() override {}
+    bool HasData() const override { return true; }
+    pixoo::WeatherData Data() const override { return data; }
+    pixoo::WeatherData data;
+  } source;
+  const auto parse = [](const char *payload, pixoo::WeatherData &data) {
+    data = {};
+    return json::parse_json(reinterpret_cast<const uint8_t *>(payload),
+                            std::strlen(payload), [&data](JsonObject root) {
+      return pixoo64::adapters::ParseOpenMeteoWeather(root, data);
+    });
+  };
+  pixoo::WeatherData bad_data;
+  bool valid = !parse(R"({"current":{"time":"2021-11-07T04:15","temperature_2m":99}})",
+                      bad_data);
+  // 04:00, 05:00 and 06:00 UTC are midnight, 01:00 EDT and 01:00 EST.
+  constexpr time_t fall = 1636257600;
+  valid &= parse(R"({"utc_offset_seconds":-14400,
+    "current":{"time":1636258500,"temperature_2m":23},
+    "hourly":{"time":[1636257600,1636261200,1636264800,1636268400,
+                      "2021-11-07T03:00",null,1636279200,1636279200,1636282800],
+      "temperature_2m":[10,11,12,13,14,15,16,17,null],
+      "apparent_temperature":[9,10,null,12]},
+    "daily":{"time":[1636257600,1636344000],"temperature_2m_max":[30,31]}})",
+                 source.data);
+  valid &= source.data.observed_epoch == fall + 900 && source.data.hour_count == 5 &&
+           source.data.hours[4].epoch == 1636279200 && source.data.hours[4].temperature == 16;
+
+  const auto saved_tz = time::get_global_tz();
+  const time::ParsedTimezone eastern{
+      18000, 14400,
+      {7200, 0, time::DSTRuleType::MONTH_WEEK_DAY, 3, 2, 0},
+      {7200, 0, time::DSTRuleType::MONTH_WEEK_DAY, 11, 1, 0},
+  };
+  time::set_global_tz(eastern);
+  pixoo64::weather::WeatherModel model;
+  model.set_source(&source);
+  model.set_fixed_time(fall + 900);
+  auto view = model.BuildView();
+  valid &= view.coverage_label == nullptr && view.temperature == 23 &&
+           view.time_text == "00:15" && view.has_high && view.high == 30 &&
+           view.hours[0].label == "1" && view.hours[0].temperature == 11 &&
+           view.hours[1].label == "1" && view.hours[1].temperature == 12 &&
+           view.hours[2].label == "2";
+  model.set_fixed_time(fall + 7200 + 900);
+  view = model.BuildView();
+  valid &= view.time_text == "01:15" && view.temperature == 12 &&
+           !view.has_feels_like && !view.has_humidity;
+
+  // A panel timezone change only relabels the same selected row and columns.
+  time::set_global_tz({-19800});
+  model.CaptureTime();
+  view = model.BuildView();
+  valid &= view.time_text == "11:45" && view.temperature == 12 &&
+           view.hours[0].label == "12:30" && view.hours[0].temperature == 13;
+
+  // The repeated wall-clock hour on later days cannot select this snapshot.
+  for (const int days : {1, 3}) {
+    model.set_fixed_time(fall + 7200 + 900 + days * pixoo::kWeatherDaySeconds);
+    view = model.BuildView();
+    valid &= view.coverage_label != nullptr && std::strcmp(view.coverage_label, "STALE") == 0 &&
+             view.temperature == 23 && !view.hours[0].valid && !view.has_high;
+  }
+
+  // 05:00 UTC is midnight in New York before spring-forward.
+  constexpr time_t spring = 1615698000;
+  const int64_t shift = spring - fall;
+  source.data.observed_epoch += shift;
+  for (int i = 0; i < source.data.hour_count; ++i)
+    source.data.hours[i].epoch += shift;
+  time::set_global_tz(eastern);
+  model.set_fixed_time(spring + 900);
+  view = model.BuildView();
+  valid &= view.temperature == 23 && view.hours[0].label == "1" &&
+           view.hours[1].label == "3" && view.hours[2].label == "4";
+  time::set_global_tz(saved_tz);
+  std::printf("render test: %s provider timestamps, timezone/DST and stale coverage\n",
+              valid ? "ok" : "FAILED");
+  return valid;
+}
+#endif
 
 bool CheckInputCapture() {
   class CaptureDashboard final : public pixoo64::dashboard::Dashboard {
@@ -416,6 +508,9 @@ void RenderTestDisplay::setup() {
     failures += CheckGrayscaleSpans() ? 0 : 1;
     failures += CheckInputCapture() ? 0 : 1;
     failures += CheckWeatherSnapshot() ? 0 : 1;
+#if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
+    failures += CheckWeatherTimestamps() ? 0 : 1;
+#endif
     std::map<std::string, std::vector<uint8_t>> now_playing_frames;
     auto check = [&](const std::string &id) {
       if (id.rfind("now_playing_", 0) == 0)

@@ -1621,7 +1621,8 @@ void LandscapeFace::Render(display::Display &d, const WeatherViewModel &v,
   const float moon_alpha =
       moon_horizon_alpha * Lerp(1.0f, kMoonDayAlpha, dn);
 
-  DrawStars(d, scene, 1.0f - dn, effects_ms, sun_x, sun_y, dn);
+  if (v.sky.valid || v.coverage_label == nullptr)
+    DrawStars(d, scene, 1.0f - dn, effects_ms, sun_x, sun_y, dn);
   DrawMoon(d, scene, moon_x, moon_y, v.sky.moon_illumination,
            v.sky.moon_waxing, moon_alpha, dn);
   DrawSun(d, scene, sun_x, sun_y, dn, SunGlowPulse(effects_ms));
@@ -1659,10 +1660,9 @@ void LandscapeFace::Render(display::Display &d, const WeatherViewModel &v,
   const float ambient = Lerp(0.30f, 0.5f, dn) + lightning_level * 0.16f;
   DrawLandscape(d, lx, ly, light, strength, ambient);
 
-  // World effects overlay the horizon and landscape; temperature is current
-  // data and therefore draws above them.
   DrawWorldEffects(d, scene, mix, effects_ms);
   DrawTemperature(d, v, fonts);
+  ::esphome::pixoo64::weather::DrawWeatherCoverage(d, v, fonts, 0);
 }
 
 }  // namespace esphome::pixoo64::dashboard::weather

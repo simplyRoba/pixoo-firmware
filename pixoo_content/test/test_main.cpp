@@ -35,12 +35,16 @@ void RunNowPlayingPresentationTests();
 void setUp() {}
 void tearDown() {}
 
-static WeatherData make_series(int start_hour, int count) {
+constexpr int64_t kWeatherMidnight = 1616371200;  // 2021-03-22 00:00 UTC
+constexpr int kHour = kWeatherHourSeconds;
+
+static WeatherData make_series(int64_t start, int count) {
   WeatherData d{};
+  d.observed_epoch = start + 900;
   d.hour_count = count;
   for (int i = 0; i < count; i++) {
     d.hours[i].valid = true;
-    d.hours[i].hour_of_day = (start_hour + i) % 24;
+    d.hours[i].epoch = start + i * kHour;
     d.hours[i].temperature = 10.0f + i;
   }
   return d;
@@ -68,69 +72,88 @@ static void test_display_degrees_rounds_to_nearest_without_signed_zero() {
 }
 
 static void test_select_now_matches_current_hour() {
-  // Series fetched at 13:00; wall clock is now 15:00.
-  const WeatherData d = make_series(13, 8);
-  const WeatherNow n = SelectWeatherNow(d, 15);
-  TEST_ASSERT_FALSE(n.current_is_fetch_hour);
-  TEST_ASSERT_TRUE(n.has_current_hour);
-  TEST_ASSERT_EQUAL(15, n.current.hour_of_day);
-  TEST_ASSERT_EQUAL_FLOAT(12.0f, n.current.temperature);  // index 2
-  // Columns are the next hours after 15: 16, 17, 18.
-  TEST_ASSERT_EQUAL(16, n.columns[0].hour_of_day);
-  TEST_ASSERT_EQUAL(17, n.columns[1].hour_of_day);
-  TEST_ASSERT_EQUAL(18, n.columns[2].hour_of_day);
+  // Hourly rows can start at :15 UTC for a location with a fractional offset.
+  const auto start = kWeatherMidnight + 13 * kHour + 900;
+  const auto d = make_series(start, 8);
+  const auto n = SelectWeatherNow(d, start + 2 * kHour + 3599);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_FALSE(n.use_observation);
+  TEST_ASSERT_EQUAL_INT64(start + 2 * kHour, n.current.epoch);
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, n.current.temperature);
+  for (int i = 0; i < kForecastHours; ++i)
+    TEST_ASSERT_EQUAL_INT64(start + (3 + i) * kHour, n.columns[i].epoch);
 }
 
 static void test_select_now_wraps_past_midnight() {
-  const WeatherData d = make_series(22, 6);  // 22,23,0,1,2,3
-  const WeatherNow n = SelectWeatherNow(d, 23);
-  TEST_ASSERT_TRUE(n.has_current_hour);
-  TEST_ASSERT_EQUAL(23, n.current.hour_of_day);
-  TEST_ASSERT_EQUAL(0, n.columns[0].hour_of_day);
-  TEST_ASSERT_EQUAL(1, n.columns[1].hour_of_day);
-  TEST_ASSERT_EQUAL(2, n.columns[2].hour_of_day);
+  auto d = make_series(kWeatherMidnight + 22 * kHour, 6);
+  const auto tomorrow = kWeatherMidnight + kWeatherDaySeconds;
+  d.days[0] = {kWeatherMidnight, true, 10.0f};
+  d.days[1] = {tomorrow, true, 20.0f};
+  const auto n = SelectWeatherNow(d, tomorrow - 1);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_EQUAL_INT64(tomorrow, n.columns[0].epoch);
+  TEST_ASSERT_EQUAL_FLOAT(10.0f, n.day.high);
+  const auto later = SelectWeatherNow(d, tomorrow);
+  TEST_ASSERT_EQUAL_INT64(tomorrow, later.current.epoch);
+  TEST_ASSERT_EQUAL_FLOAT(20.0f, later.day.high);
 }
 
-static void test_select_now_flags_the_fetch_hour() {
-  // The clock has not left the hour the snapshot was fetched in, so the live
-  // readings that came with it still describe the current hour.
-  const WeatherData d = make_series(13, 8);
-  const WeatherNow n = SelectWeatherNow(d, 13);
-  TEST_ASSERT_TRUE(n.has_current_hour);
-  TEST_ASSERT_TRUE(n.current_is_fetch_hour);
-  TEST_ASSERT_EQUAL(14, n.columns[0].hour_of_day);
-
-  // One hour on, the series entry is the one that describes the hour.
-  const WeatherNow later = SelectWeatherNow(d, 14);
-  TEST_ASSERT_TRUE(later.has_current_hour);
-  TEST_ASSERT_FALSE(later.current_is_fetch_hour);
+static void test_select_now_flags_the_observation_hour() {
+  auto d = make_series(kWeatherMidnight, 8);
+  d.observed_epoch += kHour;  // response can start before its current sample
+  const auto n = SelectWeatherNow(d, kWeatherMidnight + 2 * kHour - 1);
+  TEST_ASSERT_TRUE(n.use_observation);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight + 2 * kHour, n.columns[0].epoch);
+  TEST_ASSERT_FALSE(SelectWeatherNow(d, kWeatherMidnight + 2 * kHour).use_observation);
 }
 
-static void test_select_now_falls_back_without_clock() {
-  const WeatherData d = make_series(13, 8);
-  const WeatherNow n = SelectWeatherNow(d, -1);
-  TEST_ASSERT_FALSE(n.has_current_hour);
-  TEST_ASSERT_FALSE(n.current_is_fetch_hour);
-  // Columns fall back to the first entries of the series.
-  TEST_ASSERT_EQUAL(13, n.columns[0].hour_of_day);
-  TEST_ASSERT_EQUAL(14, n.columns[1].hour_of_day);
-  TEST_ASSERT_EQUAL(15, n.columns[2].hour_of_day);
+static void test_select_now_does_not_invent_coverage_without_clock() {
+  const auto n = SelectWeatherNow(make_series(kWeatherMidnight, 8), std::nullopt);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kNoClock);
+  TEST_ASSERT_FALSE(n.current.valid);
+  for (const auto &column : n.columns)
+    TEST_ASSERT_FALSE(column.valid);
 }
 
 static void test_select_now_hour_absent_from_series() {
-  const WeatherData d = make_series(13, 8);  // covers 13..20
-  const WeatherNow n = SelectWeatherNow(d, 5);
-  TEST_ASSERT_FALSE(n.has_current_hour);
-  TEST_ASSERT_EQUAL(13, n.columns[0].hour_of_day);
+  auto d = make_series(kWeatherMidnight, 8);
+  d.hours[1].valid = false;
+  const int64_t uncovered[] = {kWeatherMidnight - 1, kWeatherMidnight + kHour};
+  for (const auto instant : uncovered) {
+    const auto n = SelectWeatherNow(d, instant);
+    TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kUncovered);
+    TEST_ASSERT_FALSE(n.current.valid);
+    TEST_ASSERT_FALSE(n.columns[0].valid);
+  }
+  // Keep the remaining upcoming rows, not a row beyond the three-hour horizon.
+  const auto now = SelectWeatherNow(d, kWeatherMidnight);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight + 2 * kHour, now.columns[0].epoch);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight + 3 * kHour, now.columns[1].epoch);
+  TEST_ASSERT_FALSE(now.columns[2].valid);
 }
 
 static void test_select_now_truncates_at_series_end() {
-  const WeatherData d = make_series(13, 4);  // 13,14,15,16
-  const WeatherNow n = SelectWeatherNow(d, 15);
-  TEST_ASSERT_TRUE(n.has_current_hour);
-  TEST_ASSERT_TRUE(n.columns[0].valid);   // 16
-  TEST_ASSERT_FALSE(n.columns[1].valid);  // past end
+  const auto d = make_series(kWeatherMidnight, 4);
+  const auto n = SelectWeatherNow(d, kWeatherMidnight + 2 * kHour);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_TRUE(n.columns[0].valid);
+  TEST_ASSERT_FALSE(n.columns[1].valid);
   TEST_ASSERT_FALSE(n.columns[2].valid);
+}
+
+static void test_select_now_rejects_expired_coverage_even_at_matching_hour() {
+  auto d = make_series(kWeatherMidnight, 4);
+  d.days[0] = {kWeatherMidnight, true, 10.0f};
+  const int64_t offsets[] = {4 * kHour, kWeatherDaySeconds, 3 * kWeatherDaySeconds};
+  for (const auto offset : offsets) {
+    const auto n = SelectWeatherNow(d, kWeatherMidnight + offset);
+    TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kStale);
+    TEST_ASSERT_FALSE(n.use_observation);
+    TEST_ASSERT_FALSE(n.current.valid);
+    TEST_ASSERT_FALSE(n.day.has_high);
+    for (const auto &column : n.columns)
+      TEST_ASSERT_FALSE(column.valid);
+  }
 }
 
 static void test_open_meteo_url_includes_complete_forecast_query() {
@@ -142,14 +165,14 @@ static void test_open_meteo_url_includes_complete_forecast_query() {
       "&hourly=temperature_2m,weather_code,apparent_temperature,"
       "relative_humidity_2m,is_day"
       "&daily=temperature_2m_max,temperature_2m_min"
-      "&forecast_days=2&forecast_hours=12&timezone=auto",
+      "&forecast_days=2&forecast_hours=12&timezone=auto&timeformat=unixtime",
       url.c_str());
 }
 
 static void test_open_meteo_url_handles_widest_coordinates() {
   const std::string url = BuildOpenMeteoForecastUrl(-90.0f, -180.0f);
   TEST_ASSERT_NOT_NULL(strstr(url.c_str(), "latitude=-90.0000&longitude=-180.0000"));
-  TEST_ASSERT_NOT_NULL(strstr(url.c_str(), "&forecast_hours=12&timezone=auto"));
+  TEST_ASSERT_NOT_NULL(strstr(url.c_str(), "&forecast_hours=12&timezone=auto&timeformat=unixtime"));
 }
 
 static void test_refresh_policy_requests_initially() {
@@ -3254,11 +3277,12 @@ int main(int, char**) {
   RUN_TEST(test_weather_particle_kinematics_cover_precipitation_intensity);
   RUN_TEST(test_display_degrees_rounds_to_nearest_without_signed_zero);
   RUN_TEST(test_select_now_matches_current_hour);
-  RUN_TEST(test_select_now_flags_the_fetch_hour);
+  RUN_TEST(test_select_now_flags_the_observation_hour);
   RUN_TEST(test_select_now_wraps_past_midnight);
-  RUN_TEST(test_select_now_falls_back_without_clock);
+  RUN_TEST(test_select_now_does_not_invent_coverage_without_clock);
   RUN_TEST(test_select_now_hour_absent_from_series);
   RUN_TEST(test_select_now_truncates_at_series_end);
+  RUN_TEST(test_select_now_rejects_expired_coverage_even_at_matching_hour);
   RUN_TEST(test_sky_invalid_inputs_are_rejected);
   RUN_TEST(test_sky_moon_position_matches_jpl_reference);
   RUN_TEST(test_sky_moon_position_is_finite_and_bounded);

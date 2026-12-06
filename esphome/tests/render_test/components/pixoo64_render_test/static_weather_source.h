@@ -37,6 +37,7 @@ class StaticWeatherSource : public pixoo::WeatherSource {
     this->low_ = low;
   }
   void set_start_hour(int hour) { this->start_hour_ = hour; }
+  void set_day_epoch(int64_t epoch) { this->day_epoch_ = epoch; }
   void set_location(float latitude, float longitude) {
     this->latitude_ = latitude;
     this->longitude_ = longitude;
@@ -79,6 +80,7 @@ class StaticWeatherSource : public pixoo::WeatherSource {
   float high_{0.0f};
   float low_{0.0f};
   int start_hour_{0};
+  int64_t day_epoch_{0};
   std::vector<float> forecast_temperatures_;
   float latitude_{0.0f};
   float longitude_{0.0f};

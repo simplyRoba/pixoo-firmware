@@ -1,5 +1,6 @@
 #include "weather_data.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace pixoo {
@@ -11,35 +12,49 @@ int DisplayDegrees(float celsius) {
   return degrees == 0 ? 0 : degrees;
 }
 
-WeatherNow SelectWeatherNow(const WeatherData &data, int current_hour_of_day) {
+WeatherNow SelectWeatherNow(const WeatherData &data,
+                            std::optional<int64_t> now_epoch) {
   WeatherNow now;
+  if (!now_epoch)
+    return now;
 
-  int start = -1;
-  if (current_hour_of_day >= 0) {
-    for (int i = 0; i < data.hour_count && i < kMaxHourSamples; i++) {
-      if (data.hours[i].valid &&
-          data.hours[i].hour_of_day == current_hour_of_day) {
-        start = i;
-        break;
-      }
+  const auto covers = [](int64_t start, int64_t instant, int seconds) {
+    return start > 0 && instant >= start && instant - start < seconds;
+  };
+  int64_t latest_epoch = data.observed_epoch;
+  const int count = std::min(data.hour_count, kMaxHourSamples);
+  for (int i = 0; i < count; ++i) {
+    const auto &hour = data.hours[i];
+    if (!hour.valid || hour.epoch <= 0)
+      continue;
+    latest_epoch = std::max(latest_epoch, hour.epoch);
+    if (covers(hour.epoch, *now_epoch, kWeatherHourSeconds))
+      now.current = hour;
+  }
+  if (!now.current.valid) {
+    now.coverage = latest_epoch > 0 && *now_epoch >= latest_epoch &&
+                           *now_epoch - latest_epoch >= kWeatherHourSeconds
+                       ? WeatherCoverage::kStale
+                       : WeatherCoverage::kUncovered;
+    return now;
+  }
+
+  now.coverage = WeatherCoverage::kCurrent;
+  now.use_observation = covers(now.current.epoch, data.observed_epoch,
+                               kWeatherHourSeconds);
+  int column = 0;
+  for (int i = 0; i < count && column < kForecastHours; ++i) {
+    const auto &hour = data.hours[i];
+    if (hour.valid && hour.epoch > *now_epoch &&
+        hour.epoch - now.current.epoch <= kForecastHours * kWeatherHourSeconds)
+      now.columns[column++] = hour;
+  }
+  for (const auto &day : data.days) {
+    if (covers(day.epoch, *now_epoch, kWeatherDaySeconds)) {
+      now.day = day;
+      break;
     }
   }
-
-  if (start >= 0) {
-    now.has_current_hour = true;
-    now.current_is_fetch_hour = start == 0;
-    now.current = data.hours[start];
-  }
-
-  // Columns are the hours after the current one; fall back to the series start
-  // when the current hour is unknown.
-  const int first = start >= 0 ? start + 1 : 0;
-  for (int c = 0; c < kForecastHours; c++) {
-    const int src = first + c;
-    if (src < data.hour_count && src < kMaxHourSamples && data.hours[src].valid)
-      now.columns[c] = data.hours[src];
-  }
-
   return now;
 }
 

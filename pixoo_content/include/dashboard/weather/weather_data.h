@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+
 namespace pixoo {
 
 // Weather condition set, covering every state the Open-Meteo WMO weather codes
@@ -33,6 +36,10 @@ constexpr int kForecastHours = 3;
 // zero that would print as "-0".
 int DisplayDegrees(float celsius);
 
+constexpr int kWeatherHourSeconds = 3600;
+constexpr int kWeatherDaySeconds = 24 * kWeatherHourSeconds;
+constexpr int kMaxDaySamples = 2;
+
 // Raw hourly samples buffered from a fetch. Wide enough that the wall clock,
 // advancing between fetches (up to the max refresh interval), always still has
 // the current hour plus kForecastHours ahead available to select.
@@ -43,10 +50,20 @@ struct WeatherHourData {
   bool valid{false};
   WeatherCondition condition{WeatherCondition::UNKNOWN};
   bool is_night{false};
+  int64_t epoch{0};  // UTC epoch seconds at the start of this sample's hour
   float temperature{0.0f};
+  bool has_feels_like{false};
   float feels_like{0.0f};
+  bool has_humidity{false};
   float humidity{0.0f};
-  int hour_of_day{0};  // 0..23, local time of this forecast hour
+};
+
+struct WeatherDayData {
+  int64_t epoch{0};  // start of the source's daily aggregation
+  bool has_high{false};
+  float high{0.0f};
+  bool has_low{false};
+  float low{0.0f};
 };
 
 // Plain weather data, independent of any data source (Open-Meteo fetch, Home
@@ -54,6 +71,7 @@ struct WeatherHourData {
 // means the value is unknown and should not be shown.
 struct WeatherData {
   bool valid{false};  // set once a source has populated current conditions
+  int64_t observed_epoch{0};  // UTC epoch seconds of the current readings
   // Location the snapshot was fetched for; has_location gates any use of it
   // (e.g. deriving sun/moon state). The source owns location, so it travels
   // with the data rather than being read separately downstream.
@@ -68,35 +86,26 @@ struct WeatherData {
   float feels_like{0.0f};
   bool has_humidity{false};
   float humidity{0.0f};
-  bool has_high{false};
-  float high{0.0f};
-  bool has_low{false};
-  float low{0.0f};
+  WeatherDayData days[kMaxDaySamples];
   // Raw hourly series starting at (or near) the fetch hour; hour_count entries.
   WeatherHourData hours[kMaxHourSamples];
   int hour_count{0};
 };
 
-// Wall-clock selection over the raw hourly series. has_current_hour is set when
-// the series contains an entry for current_hour_of_day; `current` is then that
-// entry (used for the hero readings so they roll on the hour between fetches),
-// and `columns` are the kForecastHours entries after it. When no entry matches
-// (no clock, or the series does not cover the hour), has_current_hour is false
-// and `columns` fall back to the first entries after the series start.
-//
-// The series begins at the hour the snapshot was fetched in, so a selection
-// landing on that first entry means the clock has not left that hour yet.
-// current_is_fetch_hour reports it: an hourly entry is the value forecast for
-// the top of its hour, while the snapshot's own current readings are the live
-// observation for the same hour, so the live values stay authoritative until
-// the clock moves on.
+enum class WeatherCoverage { kCurrent, kNoClock, kStale, kUncovered };
+
+// A row covers one elapsed hour starting at its timestamp. The observation
+// takes precedence during its own row; otherwise use the covering forecast.
+// Columns are only derived from covered time, never from an expired series.
 struct WeatherNow {
-  bool has_current_hour{false};
-  bool current_is_fetch_hour{false};
+  WeatherCoverage coverage{WeatherCoverage::kNoClock};
+  bool use_observation{false};
   WeatherHourData current;
   WeatherHourData columns[kForecastHours];
+  WeatherDayData day;
 };
 
-WeatherNow SelectWeatherNow(const WeatherData &data, int current_hour_of_day);
+WeatherNow SelectWeatherNow(const WeatherData &data,
+                            std::optional<int64_t> now_epoch);
 
 }  // namespace pixoo

@@ -13,6 +13,7 @@ CONF_HUMIDITY = "humidity"
 CONF_HIGH = "high"
 CONF_LOW = "low"
 CONF_START_HOUR = "start_hour"
+CONF_DAY_EPOCH = "day_epoch"
 CONF_FORECAST_TEMPERATURES = "forecast_temperatures"
 CONF_NIGHT = "night"
 CONF_LOCATION = "location"
@@ -127,6 +128,7 @@ WEATHER_CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_HIGH): cv.float_,
             cv.Required(CONF_LOW): cv.float_,
             cv.Required(CONF_START_HOUR): cv.int_range(min=0, max=23),
+            cv.Optional(CONF_DAY_EPOCH, default=1616371200): cv.positive_int,
             cv.Required(CONF_FORECAST_TEMPERATURES): cv.ensure_list(cv.float_),
             cv.Optional(CONF_LOCATION): cv.Schema(
                 {
@@ -280,6 +282,7 @@ async def to_code(config):
     )
     cg.add(var.set_daily(config[CONF_HIGH], config[CONF_LOW]))
     cg.add(var.set_start_hour(config[CONF_START_HOUR]))
+    cg.add(var.set_day_epoch(config[CONF_DAY_EPOCH]))
     for t in config[CONF_FORECAST_TEMPERATURES]:
         cg.add(var.add_forecast_temperature(t))
     if CONF_LOCATION in config:

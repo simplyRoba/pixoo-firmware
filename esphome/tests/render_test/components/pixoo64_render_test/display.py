@@ -79,6 +79,7 @@ CONFIG_SCHEMA = display.FULL_DISPLAY_SCHEMA.extend(
 
 
 async def to_code(config):
+    cg.add_define("USE_TIME_TIMEZONE")
     if config[CONF_ADAPTER_CHECKS]:
         cg.add_build_flag("-DUSE_PIXOO64_NOW_PLAYING")
         cg.add_build_flag("-DPNGLE_NO_GAMMA_CORRECTION")

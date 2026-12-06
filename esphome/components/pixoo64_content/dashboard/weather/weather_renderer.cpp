@@ -43,8 +43,10 @@ void DrawForecastStrip(display::Display &d, const WeatherViewModel &v,
   // Leave a 1px gap between the divider and the hour labels below it.
   d.horizontal_line(0, top - 2, 64, kDivider);
   const int cell = 64 / cols;
-  for (int i = 0; i < cols; i++) {
-    const WeatherHour &h = v.hours[i];
+  int i = 0;
+  for (const WeatherHour &h : v.hours) {
+    if (!h.valid)
+      continue;
     const int cx = i * cell + cell / 2;
     if (i > 0)
       d.vertical_line(i * cell, top + 1, 64 - top - 2, kDivider);
@@ -54,14 +56,19 @@ void DrawForecastStrip(display::Display &d, const WeatherViewModel &v,
     // right edge) and the digits stack vertically.
     const int tempRight = i * cell + cell - 2;  // temp right edge, 1px margin
     const int digitRight = tempRight - 4;       // drop the degree glyph width
-    d.print(digitRight, top, fonts.small, kDim, display::TextAlign::TOP_RIGHT,
-            h.label.c_str());
+    if (h.label.size() > 2)
+      d.print(cx, top, fonts.small, kDim, display::TextAlign::TOP_CENTER,
+              h.label.c_str());
+    else
+      d.print(digitRight, top, fonts.small, kDim, display::TextAlign::TOP_RIGHT,
+              h.label.c_str());
     DrawWeatherIconMini(d, h.condition, h.is_night, cx, top + 11, 4);
     char buf[8];
     std::snprintf(buf, sizeof(buf), "%d\xC2\xB0",
                   pixoo::DisplayDegrees(h.temperature));
     d.print(tempRight, top + 18, fonts.small, kWhite,
             display::TextAlign::TOP_RIGHT, buf);
+    ++i;
   }
 }
 
@@ -127,7 +134,19 @@ void RenderWeather(display::Display &d, const WeatherViewModel &v,
   if (v.has_humidity)
     DrawHumidity(d, 62, sy, v, fonts.small);
 
-  DrawForecastStrip(d, v, fonts, 40);
+  if (v.coverage_label != nullptr)
+    DrawWeatherCoverage(d, v, fonts, 49);
+  else
+    DrawForecastStrip(d, v, fonts, 40);
+}
+
+void DrawWeatherCoverage(display::Display &d, const WeatherViewModel &v,
+                         const WeatherFonts &fonts, int top) {
+  if (v.coverage_label == nullptr)
+    return;
+  d.filled_rectangle(0, top, 64, 7, kBlack);
+  d.print(32, top + 1, fonts.small, kHigh, display::TextAlign::TOP_CENTER,
+          v.coverage_label);
 }
 
 }  // namespace esphome::pixoo64::weather

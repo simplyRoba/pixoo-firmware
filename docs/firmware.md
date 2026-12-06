@@ -230,7 +230,9 @@ One base dashboard is active at a time. Notifications and reactions are transien
 
 ### 5.4 External data and microphone work
 
-`OpenMeteoSource` performs HTTP work outside the rendering path and exposes a coherent weather snapshot through `WeatherSource`. Preparation and visibility permit refresh requests. `ReadyToShow` and `HasPresentation` require an available snapshot.
+`OpenMeteoSource` performs HTTP work outside the rendering path and exposes a coherent weather snapshot through `WeatherSource`. Preparation and visibility permit refresh requests. Weather readiness depends on snapshot availability, not clock validity or forecast coverage.
+
+Open-Meteo supplies current, hourly, and daily timestamps as Unix seconds. The weather model selects the hourly row whose one-hour interval contains the panel clock's epoch; the observation takes precedence in its own row. The next three elapsed hours bound the forecast columns. The captured panel timezone applies to labels only, so a daylight-saving transition can skip or repeat a displayed hour without changing row order. Daily extrema use the API's location-based, fixed-offset 24-hour intervals. Without current coverage the faces label the retained observation and omit hourly columns and daily extrema; see the [manual](manual.md#controls-and-features) for the display states.
 
 `HomeAssistantMediaSource` receives media metadata through native-API subscriptions and fetches artwork asynchronously while preparation or visibility makes artwork eligible. It publishes decoded images through fixed slots. Exact body comparison reuses an image when only its URL changed. The renderer retains one coherent presentation while visible replacement artwork is pending, then fades to the ready image or generated fallback. Entry requires completion of the initial Home Assistant attribute sweep, no staged metadata publication, a ready source snapshot, and ready artwork when an artwork identity exists. Unsupported images and decode failures resolve to deterministic fallback artwork, including during dashboard entry.
 

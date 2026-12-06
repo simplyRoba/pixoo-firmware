@@ -8,7 +8,6 @@
 #include "sky_astronomy.h"
 #include "weather_renderer.h"
 #include "weather_source.h"
-#include "wmo.h"
 
 namespace esphome::pixoo64::weather {
 
@@ -43,12 +42,15 @@ class WeatherModel {
   }
 
   void CaptureTime() {
-    ESPTime now{};
+    ClockInput input{};
+#ifdef USE_TIME_TIMEZONE
+    input.timezone = time::get_global_tz();
+#endif
     if (this->has_fixed_time_)
-      now = ESPTime::from_epoch_utc(this->fixed_epoch_);
+      input.now = ESPTime::from_epoch_local(this->fixed_epoch_);
     else if (this->time_ != nullptr)
-      now = this->time_->now();
-    this->time_snapshot_.Publish(now);
+      input.now = this->time_->now();
+    this->time_snapshot_.Publish(input);
   }
 
   bool has_source() const { return this->source_ != nullptr; }
@@ -59,13 +61,14 @@ class WeatherModel {
 
   WeatherViewModel BuildView() const {
     WeatherViewModel v;
-    ESPTime now{};
-    const bool have_time = this->resolve_time_(now);
+    const auto clock = this->time_snapshot_.Get();
+    const auto &now = clock.now;
+    const bool have_time = now.is_valid();
     if (this->source_ != nullptr) {
       const auto snapshot = this->source_->ReadSnapshot();
       if (snapshot.available) {
         const auto &d = snapshot.data;
-        this->fill_from_data_(v, d, have_time ? now.hour : -1);
+        this->fill_from_data_(v, d, clock, have_time);
         if (have_time && d.has_location)
           v.sky = this->sky_state_(now.timestamp, d.latitude, d.longitude);
       }
@@ -75,8 +78,23 @@ class WeatherModel {
   }
 
  protected:
+  struct ClockInput {
+    ESPTime now{};
+#ifdef USE_TIME_TIMEZONE
+    time::ParsedTimezone timezone{};
+#endif
+
+    bool LocalTime(time_t epoch, struct tm &out) const {
+#ifdef USE_TIME_TIMEZONE
+      return time::epoch_to_local_tm(epoch, this->timezone, &out);
+#else
+      return ::gmtime_r(&epoch, &out) != nullptr;
+#endif
+    }
+  };
+
   void fill_from_data_(WeatherViewModel &v, const pixoo::WeatherData &d,
-                       int current_hour) const {
+                       const ClockInput &clock, bool have_time) const {
     v.condition = d.condition;
     v.is_night = d.is_night;
     v.has_temperature = d.has_temperature;
@@ -85,45 +103,45 @@ class WeatherModel {
     v.feels_like = d.feels_like;
     v.has_humidity = d.has_humidity;
     v.humidity = d.humidity;
-    v.has_high = d.has_high;
-    v.high = d.high;
-    v.has_low = d.has_low;
-    v.low = d.low;
-
-    const pixoo::WeatherNow sel = pixoo::SelectWeatherNow(d, current_hour);
-    // Roll the hero condition/temperature/feels-like/humidity to the current
-    // hour from the buffered series, so they advance between fetches. Within
-    // the hour the snapshot was fetched in, the snapshot's own current readings
-    // are the live observation for that hour and the series entry is only the
-    // forecast for its top, so the live values are kept.
-    if (sel.has_current_hour && !sel.current_is_fetch_hour) {
+    const auto sel = pixoo::SelectWeatherNow(
+        d, have_time ? std::optional<int64_t>(clock.now.timestamp) : std::nullopt);
+    switch (sel.coverage) {
+      case pixoo::WeatherCoverage::kNoClock: v.coverage_label = "NO CLOCK"; break;
+      case pixoo::WeatherCoverage::kStale: v.coverage_label = "STALE"; break;
+      case pixoo::WeatherCoverage::kUncovered: v.coverage_label = "NO COVERAGE"; break;
+      case pixoo::WeatherCoverage::kCurrent: break;
+    }
+    v.has_high = sel.day.has_high;
+    v.high = sel.day.high;
+    v.has_low = sel.day.has_low;
+    v.low = sel.day.low;
+    if (sel.coverage == pixoo::WeatherCoverage::kCurrent && !sel.use_observation) {
       v.condition = sel.current.condition;
       v.is_night = sel.current.is_night;
       v.has_temperature = true;
       v.temperature = sel.current.temperature;
-      v.has_feels_like = true;
+      v.has_feels_like = sel.current.has_feels_like;
       v.feels_like = sel.current.feels_like;
-      v.has_humidity = true;
+      v.has_humidity = sel.current.has_humidity;
       v.humidity = sel.current.humidity;
     }
     for (int i = 0; i < kForecastHours; i++) {
       const pixoo::WeatherHourData &h = sel.columns[i];
-      if (!h.valid)
+      struct tm local{};
+      if (!h.valid || !clock.LocalTime(h.epoch, local))
         continue;
       v.hours[i].valid = true;
       v.hours[i].condition = h.condition;
       v.hours[i].is_night = h.is_night;
       v.hours[i].temperature = h.temperature;
-      char lbl[8];
-      int hh = h.hour_of_day % 24;
-      std::snprintf(lbl, sizeof(lbl), "%d", hh == 0 ? 24 : hh);
-      v.hours[i].label = lbl;
+      if (local.tm_min == 0) {
+        v.hours[i].label = std::to_string(local.tm_hour == 0 ? 24 : local.tm_hour);
+      } else {
+        char label[6];
+        if (std::strftime(label, sizeof(label), "%H:%M", &local) != 0)
+          v.hours[i].label = label;
+      }
     }
-  }
-
-  bool resolve_time_(ESPTime &now) const {
-    now = this->time_snapshot_.Get();
-    return now.is_valid();
   }
 
   const pixoo::SkyState &sky_state_(time_t epoch, float latitude,
@@ -151,7 +169,7 @@ class WeatherModel {
     }
   }
 
-  content::InputSnapshot<ESPTime> time_snapshot_;
+  content::InputSnapshot<ClockInput> time_snapshot_;
   WeatherSource *source_{nullptr};
   time::RealTimeClock *time_{nullptr};
   time_t fixed_epoch_{0};

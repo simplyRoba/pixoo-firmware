@@ -23,9 +23,11 @@ std::string BuildOpenMeteoForecastUrl(float latitude, float longitude) {
   url.append("&hourly=temperature_2m,weather_code,apparent_temperature,"
              "relative_humidity_2m,is_day");
   url.append("&daily=temperature_2m_max,temperature_2m_min");
-  url.append("&forecast_days=2&forecast_hours=");
+  url.append("&forecast_days=");
+  url.append(std::to_string(kMaxDaySamples));
+  url.append("&forecast_hours=");
   url.append(std::to_string(kMaxHourSamples));
-  url.append("&timezone=auto");
+  url.append("&timezone=auto&timeformat=unixtime");
   return url;
 }
 

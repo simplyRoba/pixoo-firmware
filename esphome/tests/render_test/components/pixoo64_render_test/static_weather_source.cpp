@@ -30,10 +30,10 @@ pixoo::WeatherData StaticWeatherSource::Data() const {
   d.feels_like = this->apparent_;
   d.has_humidity = true;
   d.humidity = this->humidity_;
-  d.has_high = true;
-  d.high = this->high_;
-  d.has_low = true;
-  d.low = this->low_;
+  d.observed_epoch = this->day_epoch_ + this->start_hour_ * pixoo::kWeatherHourSeconds;
+  d.days[0] = {this->day_epoch_, true, this->high_, true, this->low_};
+  d.days[1] = {this->day_epoch_ + pixoo::kWeatherDaySeconds, true, this->high_,
+               true, this->low_};
 
   // Entry 0 is the current hour; the rest are the forecast columns.
   const int count =
@@ -43,12 +43,14 @@ pixoo::WeatherData StaticWeatherSource::Data() const {
   for (int i = 0; i < d.hour_count; i++) {
     pixoo::WeatherHourData &h = d.hours[i];
     h.valid = true;
-    h.hour_of_day = (this->start_hour_ + i) % 24;
+    h.epoch = d.observed_epoch + i * pixoo::kWeatherHourSeconds;
     h.condition = condition;
     h.is_night = this->is_night_;
     h.temperature = i == 0 ? this->temperature_
                            : this->forecast_temperatures_[i - 1];
+    h.has_feels_like = true;
     h.feels_like = this->apparent_;
+    h.has_humidity = true;
     h.humidity = this->humidity_;
   }
   return d;

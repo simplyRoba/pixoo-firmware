@@ -1,23 +1,21 @@
 #include "open_meteo.h"
 
 #include <atomic>
-#include <cstring>
 
 #include "esp_heap_caps.h"
 
 #include "async_worker.h"
-#include "esphome/components/json/json_util.h"
 #include "esphome/components/network/util.h"
 #include "esphome/components/number/number.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "http_body_reader.h"
 #include "http_request_gate.h"
+#include "open_meteo_parser.h"
 #include "open_meteo_url.h"
 #include "refresh_policy.h"
 #include "snapshot_buffer.h"
 #include "weather_fetch_policy.h"
-#include "wmo.h"
 
 using esphome::network::is_connected;
 
@@ -262,80 +260,8 @@ bool OpenMeteoSource::fetch_(pixoo::WeatherData *out, float latitude,
   data.latitude = latitude;
   data.longitude = longitude;
   const bool ok = json::parse_json(
-      body.body.data(), body.received_bytes, [&data](JsonObject root) -> bool {
-        JsonObject cur = root["current"];
-        if (cur.isNull())
-          return false;
-        data.is_night = (cur["is_day"] | 1) == 0;
-        data.condition = pixoo::WmoToCondition(cur["weather_code"] | -1);
-        if (cur["temperature_2m"].is<float>()) {
-          data.has_temperature = true;
-          data.temperature = cur["temperature_2m"];
-        }
-        if (cur["apparent_temperature"].is<float>()) {
-          data.has_feels_like = true;
-          data.feels_like = cur["apparent_temperature"];
-        }
-        if (cur["relative_humidity_2m"].is<float>()) {
-          data.has_humidity = true;
-          data.humidity = cur["relative_humidity_2m"];
-        }
-
-        JsonObject daily = root["daily"];
-        if (!daily.isNull()) {
-          JsonArray hi = daily["temperature_2m_max"];
-          JsonArray lo = daily["temperature_2m_min"];
-          if (!hi.isNull() && hi.size() > 0) {
-            data.has_high = true;
-            data.high = hi[0];
-          }
-          if (!lo.isNull() && lo.size() > 0) {
-            data.has_low = true;
-            data.low = lo[0];
-          }
-        }
-
-        JsonObject hourly = root["hourly"];
-        if (!hourly.isNull()) {
-          JsonArray times = hourly["time"];
-          JsonArray temps = hourly["temperature_2m"];
-          JsonArray codes = hourly["weather_code"];
-          JsonArray feels = hourly["apparent_temperature"];
-          JsonArray hums = hourly["relative_humidity_2m"];
-          JsonArray days = hourly["is_day"];
-          // Buffer the whole series (starting at the fetch hour); which hours
-          // to show is selected from the wall clock at render time.
-          int count = 0;
-          for (int i = 0; i < pixoo::kMaxHourSamples; i++) {
-            if (temps.isNull() || (int)temps.size() <= i)
-              break;
-            pixoo::WeatherHourData &h = data.hours[i];
-            h.valid = true;
-            h.temperature = temps[i];
-            if (!feels.isNull() && (int)feels.size() > i)
-              h.feels_like = feels[i];
-            if (!hums.isNull() && (int)hums.size() > i)
-              h.humidity = hums[i];
-            h.is_night =
-                !days.isNull() && (int)days.size() > i && (days[i] | 1) == 0;
-            if (!codes.isNull() && (int)codes.size() > i)
-              h.condition = pixoo::WmoToCondition(codes[i] | -1);
-            // Hour label: parse "HH" from an ISO "YYYY-MM-DDTHH:MM" timestamp.
-            if (!times.isNull() && (int)times.size() > i) {
-              const char *ts = times[i];
-              if (ts != nullptr) {
-                const char *t = std::strchr(ts, 'T');
-                if (t != nullptr && std::strlen(t) >= 3)
-                  h.hour_of_day = (t[1] - '0') * 10 + (t[2] - '0');
-              }
-            }
-            count = i + 1;
-          }
-          data.hour_count = count;
-        }
-
-        data.valid = data.has_temperature;
-        return data.valid;
+      body.body.data(), body.received_bytes, [&data](JsonObject root) {
+        return ParseOpenMeteoWeather(root, data);
       });
 
   if (!ok || !data.valid) {

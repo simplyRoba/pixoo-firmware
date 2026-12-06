@@ -61,6 +61,7 @@ esphome:
     - ../../components/pixoo64/artwork_fetch_policy.h
     - ../../components/pixoo64/http_body_policy.h
     - ../../components/pixoo64/weather_fetch_policy.h
+    - ../../components/pixoo64/open_meteo_parser.h
     - ../../components/pixoo64/now_playing_config.h
     - ../../components/pixoo64/now_playing_config.cpp
     - components/pixoo64_render_test/unity_config.h
@@ -74,6 +75,7 @@ esphome:
     - ../../../pixoo_app/include/pixoo_sound.h
 
 host:
+json:
 
 external_components:
   - source:
@@ -109,7 +111,20 @@ pixoo64_render_test:
     humidity: 50
     high: 26
     low: 12
-    start_hour: 12
+    start_hour: 7
+    forecast_temperatures: [24, 24, 24, 24, 24, 24, 25, 24, 24, 24, 24]
+    location:
+      latitude: 52.5200
+      longitude: 13.4050
+  - id: src_sky_day_moon
+    condition: sunny
+    temperature: 24
+    apparent_temperature: 23
+    humidity: 50
+    high: 26
+    low: 12
+    day_epoch: 1653264000
+    start_hour: 3
     forecast_temperatures: [24, 25, 23]
     location:
       latitude: 52.5200
@@ -683,6 +698,23 @@ pixoo64_content:
       source: src_weather_sunny
 
     - platform: weather
+      id: weather_forecast_stale
+      dashboard_id: weather_forecast_stale
+      face: forecast
+      font_small: font_5
+      font_big: font_16
+      fixed_time: 1616508300  # exactly one day after the sunny fixture's clock
+      source: src_weather_sunny
+
+    - platform: weather
+      id: weather_forecast_no_clock
+      dashboard_id: weather_forecast_no_clock
+      face: forecast
+      font_small: font_5
+      font_big: font_16
+      source: src_weather_sunny
+
+    - platform: weather
       id: weather_forecast_fractional
       dashboard_id: weather_forecast_fractional
       face: forecast
@@ -850,6 +882,23 @@ pixoo64_content:
 
     # Morning: sun low on the left, orange dawn sky.
     - platform: weather
+      id: weather_landscape_stale
+      dashboard_id: weather_landscape_stale
+      face: landscape
+      font_small: font_5
+      font_big: font_16
+      fixed_time: 1616681100  # three days after the sunny fixture's clock
+      source: src_sky_day
+
+    - platform: weather
+      id: weather_landscape_no_clock
+      dashboard_id: weather_landscape_no_clock
+      face: landscape
+      font_small: font_5
+      font_big: font_16
+      source: src_sky_day
+
+    - platform: weather
       id: weather_landscape_morning
       dashboard_id: weather_landscape_morning
       face: landscape
@@ -888,7 +937,7 @@ pixoo64_content:
       font_small: font_5
       font_big: font_16
       fixed_time: 1653277800
-      source: src_sky_day
+      source: src_sky_day_moon
 
     # Night: the Moon appears only when above Berlin's local horizon.
     - platform: weather
