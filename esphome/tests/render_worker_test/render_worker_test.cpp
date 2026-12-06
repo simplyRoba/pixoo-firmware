@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -227,11 +228,68 @@ void test_commands_and_backpressure() {
     WorkerCommand rejected; rejected.kind = WorkerCommandKind::kNotification; rejected.notification.reset(make_notification()); rejected.notification->notification.text = "retained"; rejected.sequence = 40;
     assert(!worker.Submit(std::move(rejected)));
     assert(rejected.notification && std::string(rejected.notification->notification.text.c_str()) == "retained" && rejected.sequence == 40);
+    WorkerCommand rejected_light;
+    rejected_light.kind = WorkerCommandKind::kLight;
+    rejected_light.light = {false, .4f};
+    rejected_light.sequence = 41;
+    assert(!worker.Submit(std::move(rejected_light)));
     assert(std::chrono::steady_clock::now() - before < 1s);
     unblock(); processed(worker, 39);
     worker.RequestStop(); poll([&] { return worker.IsStopped(); });
   }
   join_tasks(); assert(p.shutdown == 1 && p.released);
+}
+
+void test_queued_light_off_cancels_overlay_before_on() {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0); start_running(worker);
+    auto notify = [&](uint32_t sequence) {
+      WorkerCommand command;
+      command.kind = WorkerCommandKind::kNotification;
+      command.sequence = sequence;
+      command.notification.reset(make_notification());
+      command.notification->notification.text = "hello";
+      command.notification->requested_duration_ms = 30000;
+      command.notification->has_sound = true;
+      submit(worker, std::move(command));
+    };
+    notify(1);
+    wait_for([&] { return p.overlays > 0; });
+    std::vector<WorkerOutput> outputs;
+    poll([&] {
+      drain(worker, outputs);
+      return std::any_of(outputs.begin(), outputs.end(), [](const auto &out) {
+        return out.sequence == 1 && out.kind == WorkerOutputKind::kSoundPlay;
+      });
+    });
+
+    block_next(worker, 2);
+    notify(3);
+    uint32_t sequence = 4;
+    for (bool on : {false, true}) {
+      WorkerCommand light;
+      light.kind = WorkerCommandKind::kLight;
+      light.light = {on, 1.0f};
+      light.sequence = sequence++;
+      submit(worker, std::move(light));
+    }
+    int frames, overlays;
+    { std::lock_guard<std::mutex> lock(p.mutex); frames = p.content; overlays = p.overlays; }
+    unblock();
+    processed(worker, 5);
+    outputs.clear();
+    drain(worker, outputs);
+    assert(std::any_of(outputs.begin(), outputs.end(), [](const auto &out) {
+      return out.sequence == 4 && out.kind == WorkerOutputKind::kSoundStop;
+    }));
+
+    advance(1100);
+    wait_for([&] { return p.content > frames; });
+    { std::lock_guard<std::mutex> lock(p.mutex); assert(p.overlays == overlays); }
+    worker.RequestStop(); poll([&] { return worker.IsStopped(); });
+  }
+  join_tasks();
 }
 
 void test_delayed_commands_and_coalescing() {
@@ -467,7 +525,8 @@ bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
 }
 int main() {
   test_snapshot_allocation_and_lifetime(); test_metrics_start_with_regular_frames();
-  test_commands_and_backpressure(); test_delayed_commands_and_coalescing(); test_system_output_latch();
+  test_queued_light_off_cancels_overlay_before_on(); test_commands_and_backpressure();
+  test_delayed_commands_and_coalescing(); test_system_output_latch();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
   test_reboot_control_during_update(); test_start_failure();
   std::cout << "render worker threaded tests passed; sizeof(WorkerCommand)=" << sizeof(WorkerCommand) << "; sizeof(RenderWorker)=" << sizeof(RenderWorker) << "\n";

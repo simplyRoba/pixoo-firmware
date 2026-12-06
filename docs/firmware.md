@@ -69,7 +69,7 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 
 `ContentController` implements both `RenderPort` and `EqualizerLevelsSink`. The microphone adapter publishes levels to the controller, which forwards them to every configured equalizer dashboard. The microphone is therefore bound to the renderer catalog rather than to one selected face.
 
-`FirmwareAppComponent` applies worker outputs through the concrete ESPHome adapters and supplies solar elevation from an ESPHome `sun::Sun` calculator. The worker keeps the latest pending dashboard, light, and solar state updates; actions and button edges use bounded queues. OTA and reboot requests are independent of queue capacity.
+`FirmwareAppComponent` applies worker outputs through the concrete ESPHome adapters and supplies solar elevation from an ESPHome `sun::Sun` calculator. The worker keeps the latest pending dashboard and solar state updates. User light commands share the bounded FIFO with notification, reaction, and timing actions so that an Off command can cancel overlays and stop their sound even if an On command is already queued. The component logs a warning when the worker rejects a command because the queue is full or unavailable. Button edges use a separate bounded queue. OTA and reboot requests are independent of queue capacity.
 
 ### 2.3 Ownership and lifetime
 

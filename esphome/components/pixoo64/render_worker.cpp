@@ -22,10 +22,11 @@ constexpr uint32_t kStackBytes = 8 * 1024;
 int StateIndex(WorkerCommandKind kind) {
   switch (kind) {
     case WorkerCommandKind::kDashboard: return 0;
-    case WorkerCommandKind::kLight: return 1;
-    case WorkerCommandKind::kSolarEnabled: return 2;
-    case WorkerCommandKind::kSolarLevels: return 3;
-    case WorkerCommandKind::kSolarElevation: return 4;
+    case WorkerCommandKind::kSolarEnabled: return 1;
+    case WorkerCommandKind::kSolarLevels: return 2;
+    case WorkerCommandKind::kSolarElevation: return 3;
+    // Light commands can cancel overlays and stop sound even if another light command follows.
+    case WorkerCommandKind::kLight:
     default: return -1;
   }
 }
