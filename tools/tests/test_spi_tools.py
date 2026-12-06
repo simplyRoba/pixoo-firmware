@@ -13,7 +13,6 @@ import zlib
 from contextlib import redirect_stderr
 from unittest import mock
 from pathlib import Path
-from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +29,6 @@ def load_tool(module_name: str, filename: str):
 
 SPI = load_tool("decode_panel_spi_test", "decode-panel-spi.py")
 RENDER = load_tool("render_panel_frame_test", "render-panel-frame.py")
-SRREAD = load_tool("read_sr_capture_test", "read-sr-capture.py")
 NOTIFY = load_tool("notify_pixoo_test", "notify-pixoo.py")
 UART = load_tool("uart_capture_test", "uart-capture.py")
 WEATHER = load_tool("render_weather_gif_test", "render-weather-gif.py")
@@ -238,38 +236,6 @@ class RenderTest(unittest.TestCase):
             w, h, rows = read_png(out)
         self.assertEqual((w, h), (128, 128))  # 64*2
         self.assertEqual(len(rows), 128)
-
-
-class SrReaderTest(unittest.TestCase):
-    def test_reads_synthetic_capture(self):
-        metadata = """[device 1]
-samplerate = 24 MHz
-unitsize = 1
-total probes = 2
-probe1 = CS
-probe2 = SCLK
-"""
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "capture.sr"
-            with ZipFile(path, "w") as archive:
-                archive.writestr("metadata", metadata)
-                archive.writestr("logic-1-1", bytes([0b00, 0b01, 0b11, 0b10]))
-            capture = SRREAD.open_capture(path)
-            try:
-                report = SRREAD.analyze(capture, None, 0, 0)
-            finally:
-                capture.close()
-        self.assertEqual(report["format"], "sr-capture-summary-v1")
-        self.assertEqual(report["samplerate_hz"], 24_000_000)
-        self.assertEqual(report["total_samples"], 4)
-        self.assertEqual(report["channels"][0]["rising_edges"], 1)
-        self.assertEqual(report["channels"][1]["rising_edges"], 1)
-
-    def test_parse_rate(self):
-        self.assertEqual(SRREAD.parse_rate("24 MHz"), 24_000_000)
-        self.assertEqual(SRREAD.parse_rate("12000000"), 12_000_000)
-        with self.assertRaises(ValueError):
-            SRREAD.parse_rate("bogus")
 
 
 class PublicCliTest(unittest.TestCase):

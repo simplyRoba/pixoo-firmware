@@ -80,7 +80,6 @@ Device and capture work:
 - `tools/uart-capture.py` — passive UART boot-log capture.
 - `tools/notify-pixoo.py` — call the device `notify`, `reaction`, and `clear_overlay_queue` API actions over the network.
 - `tools/decode-panel-spi.py` — decode a logic-analyzer capture into panel protocol frames; optionally dump a full-frame RGB payload.
-- `tools/read-sr-capture.py` — report the structure of a sigrok/PulseView `.sr` capture.
 - `tools/render-panel-frame.py` — render a 12288-byte RGB payload to a PNG.
 
 ## Render snapshots
