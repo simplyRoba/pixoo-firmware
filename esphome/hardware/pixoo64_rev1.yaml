@@ -17,19 +17,17 @@ substitutions:
   pixoo64_rev1_microphone_use_apll: "true"
   pixoo64_rev1_panel_spi_clock_hz: "15000000"
   pixoo64_rev1_panel_uart_baud: "115200"
+  pixoo64_rev1_panel_power_pin: "22"
+  pixoo64_rev1_panel_power_channel: "8"
+  pixoo64_rev1_panel_power_frequency: "1kHz"
   pixoo64_rev1_panel_soft_start_duration: "120ms"
   pixoo64_rev1_panel_soft_start_period: "1ms"
 
-output:
-  - platform: ledc
-    id: panel_power_output
-    pin: 22
-    channel: 8
-    frequency: 1kHz
-
 pixoo64:
   panel:
-    power_output: panel_power_output
+    power_pin: ${pixoo64_rev1_panel_power_pin}
+    power_channel: ${pixoo64_rev1_panel_power_channel}
+    power_frequency: ${pixoo64_rev1_panel_power_frequency}
     spi_mosi_pin: ${pixoo64_rev1_panel_spi_mosi_pin}
     spi_sclk_pin: ${pixoo64_rev1_panel_spi_sclk_pin}
     spi_cs_pin: ${pixoo64_rev1_panel_spi_cs_pin}

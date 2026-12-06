@@ -1,9 +1,12 @@
 #include "pixoo64.h"
 
 #include <driver/gpio.h>
+#include <driver/ledc.h>
 #include <driver/uart.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_gpio.h>
 #include <esp_system.h>
+#include <soc/gpio_sig_map.h>
 
 #include <cstdlib>
 #include <cmath>
@@ -18,6 +21,15 @@ namespace {
 
 static const char *const TAG = "pixoo64.panel";
 constexpr uart_port_t kPanelUartPort = UART_NUM_2;
+constexpr int kPanelPowerPin = 22;
+constexpr uint32_t kPanelPowerChannel = 8;
+constexpr uint32_t kPanelPowerFrequencyHz = 1000;
+// Classic ESP32 channel 8 is low-speed channel 0, on a separate timer from the buzzer.
+constexpr ledc_mode_t kPowerSpeed = LEDC_LOW_SPEED_MODE;
+constexpr ledc_channel_t kPowerChannel = LEDC_CHANNEL_0;
+constexpr ledc_timer_t kPowerTimer = LEDC_TIMER_0;
+constexpr ledc_timer_bit_t kPowerResolution = LEDC_TIMER_16_BIT;
+constexpr uint32_t kPowerPeriodTicks = 1U << kPowerResolution;
 constexpr uint32_t kPanelDmaCaps =
     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 
@@ -57,9 +69,8 @@ bool Pixoo64Panel::IsOperational_() const {
 
 void Pixoo64Panel::FailSetup_(const char *operation, esp_err_t error) {
   LogIdfFailure(operation, error);
-  this->StopOperations_();
-  this->ReleaseResources_();
   this->lifecycle_state_ = LifecycleState::kFailed;
+  this->ReleaseResources_();
   this->worker_failed_.store(true, std::memory_order_release);
 }
 
@@ -79,6 +90,7 @@ void Pixoo64Panel::StopOperations_() {
 void Pixoo64Panel::ReleaseResources_() {
   if (!this->OnOwnerTask_()) return;
   this->StopOperations_();
+  this->release_power_rail_();
 
   bool spi_device_released = !this->spi_device_added_;
   if (this->spi_device_added_) {
@@ -109,16 +121,14 @@ void Pixoo64Panel::ReleaseResources_() {
   }
   this->release_transfer_buffers_();
 
-  // CS has no driver allocation to release. Keep it configured output-high so
-  // the panel remains deselected until the ESP32 resets.
-  if (this->lifecycle_state_ != LifecycleState::kFailed &&
-      !this->spi_device_added_ && !this->spi_bus_initialized_ &&
-      !this->uart_driver_installed_ && !this->transfer_storage_acquired_) {
-    this->lifecycle_state_ = LifecycleState::kReleased;
-  }
+  // Keep CS high and the power gate low as GPIO outputs until reset.
   if (!this->spi_device_added_ && !this->spi_bus_initialized_ &&
-      !this->uart_driver_installed_ && !this->transfer_storage_acquired_)
+      !this->uart_driver_installed_ && !this->transfer_storage_acquired_ &&
+      !this->power_timer_configured_) {
+    if (this->lifecycle_state_ != LifecycleState::kFailed)
+      this->lifecycle_state_ = LifecycleState::kReleased;
     this->resources_released_.store(true, std::memory_order_release);
+  }
 }
 
 bool Pixoo64Panel::allocate_transfer_buffers_() {
@@ -158,7 +168,19 @@ void Pixoo64Panel::release_transfer_buffers_() {
   this->transfer_storage_acquired_ = false;
 }
 
-void Pixoo64Panel::setup() {}
+void Pixoo64Panel::setup() {
+  if (this->power_pin_ != kPanelPowerPin) {
+    LogIdfFailure("validate panel power GPIO", ESP_ERR_INVALID_ARG);
+    this->mark_failed();
+    return;
+  }
+  const esp_err_t error = this->drive_power_gpio_low_();
+  this->power_gpio_ready_ = error == ESP_OK;
+  if (!this->power_gpio_ready_) {
+    LogIdfFailure("drive panel power GPIO low", error);
+    this->mark_failed();
+  }
+}
 
 bool Pixoo64Panel::WorkerSetup() {
   TaskHandle_t current = xTaskGetCurrentTaskHandle();
@@ -167,11 +189,7 @@ bool Pixoo64Panel::WorkerSetup() {
   this->resources_released_.store(false, std::memory_order_release);
   this->lifecycle_state_ = LifecycleState::kSettingUp;
 
-  if (this->power_output_ == nullptr) {
-    this->FailSetup_("resolve panel power output", ESP_ERR_INVALID_ARG);
-    return false;
-  }
-  this->set_power_rail_(false);
+  if (!this->setup_power_rail_()) return false;
 
   const esp_reset_reason_t reset_reason = esp_reset_reason();
   ESP_LOGI(TAG, "reset reason: %s (%d)", ResetReasonName(reset_reason),
@@ -304,9 +322,11 @@ void Pixoo64Panel::SetPower(bool on) {
 
   if (!on && !this->reap_frame_(true)) return;
   if (on) {
+    const uint32_t start_ms = millis();
+    this->last_power_on_delay_ms_ = 0;
     if (!this->soft_start_rail_())
       return;
-    this->last_power_on_delay_ms_ = this->soft_start_duration_ms_;
+    this->last_power_on_delay_ms_ = millis() - start_ms;
   } else {
     if (!this->set_power_rail_(false))
       return;
@@ -379,11 +399,98 @@ bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
   return presented;
 }
 
-bool Pixoo64Panel::set_power_rail_(bool on) {
-  if (this->power_output_ == nullptr)
+esp_err_t Pixoo64Panel::drive_power_gpio_low_() {
+  const auto pin = static_cast<gpio_num_t>(this->power_pin_);
+  const esp_err_t error = gpio_set_level(pin, 0);
+  if (error != ESP_OK) return error;
+  esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
+  gpio_config_t config{};
+  config.pin_bit_mask = 1ULL << pin;
+  config.mode = GPIO_MODE_OUTPUT;
+  return gpio_config(&config);
+}
+
+bool Pixoo64Panel::setup_power_rail_() {
+  if (!this->power_gpio_ready_ || this->power_channel_ != kPanelPowerChannel ||
+      this->power_frequency_hz_ != kPanelPowerFrequencyHz ||
+      this->soft_start_period_ms_ == 0 || this->soft_start_period_ms_ > 100 ||
+      this->soft_start_duration_ms_ < this->soft_start_period_ms_ ||
+      this->soft_start_duration_ms_ > 1000) {
+    this->FailSetup_("validate panel power binding", ESP_ERR_INVALID_ARG);
     return false;
-  this->power_output_->set_level(on ? 1.0f : 0.0f);
+  }
+  ledc_timer_config_t timer{};
+  timer.speed_mode = kPowerSpeed;
+  timer.timer_num = kPowerTimer;
+  timer.duty_resolution = kPowerResolution;
+  timer.freq_hz = this->power_frequency_hz_;
+  timer.clk_cfg = LEDC_USE_APB_CLK;
+  esp_err_t error = ledc_timer_config(&timer);
+  if (error != ESP_OK) {
+    this->FailSetup_("configure panel power timer", error);
+    return false;
+  }
+  this->power_timer_configured_ = true;
+
+  ledc_channel_config_t channel{};
+  channel.gpio_num = this->power_pin_;
+  channel.speed_mode = kPowerSpeed;
+  channel.channel = kPowerChannel;
+  channel.timer_sel = kPowerTimer;
+  channel.duty = 0;
+  error = ledc_channel_config(&channel);
+  if (error != ESP_OK) {
+    this->FailSetup_("configure panel power channel", error);
+    return false;
+  }
+  this->power_channel_configured_ = true;
   return true;
+}
+
+void Pixoo64Panel::release_power_rail_() {
+  if (!this->power_timer_configured_) return;
+  // Route the low GPIO latch before deconfiguring the timer that fed the pin.
+  esp_err_t error = this->drive_power_gpio_low_();
+  if (error != ESP_OK) {
+    LogIdfFailure("restore panel power GPIO low", error);
+    return;
+  }
+  this->power_channel_configured_ = false;
+  error = ledc_timer_pause(kPowerSpeed, kPowerTimer);
+  if (error == ESP_OK) {
+    ledc_timer_config_t timer{};
+    timer.speed_mode = kPowerSpeed;
+    timer.timer_num = kPowerTimer;
+    timer.deconfigure = true;
+    error = ledc_timer_config(&timer);
+  }
+  if (error == ESP_OK) {
+    this->power_timer_configured_ = false;
+  } else {
+    LogIdfFailure("release panel power timer", error);
+  }
+}
+
+bool Pixoo64Panel::set_power_rail_(bool on) {
+  if (!this->power_channel_configured_) return false;
+  const esp_err_t error = ledc_stop(kPowerSpeed, kPowerChannel, on ? 1 : 0);
+  if (error == ESP_OK) return true;
+  this->fail_power_rail_("latch panel power channel", error);
+  return false;
+}
+
+void Pixoo64Panel::fail_power_rail_(const char *operation, esp_err_t error) {
+  LogIdfFailure(operation, error);
+  const esp_err_t low_error = this->drive_power_gpio_low_();
+  if (low_error != ESP_OK) {
+    LogIdfFailure("force panel power GPIO low", low_error);
+    esp_restart();
+    std::abort();
+  }
+  this->power_on_ = false;
+  this->last_power_on_delay_ms_ = 0;
+  this->lifecycle_state_ = LifecycleState::kFailed;
+  this->worker_failed_.store(true, std::memory_order_release);
 }
 
 bool Pixoo64Panel::set_cs_inactive_() {
@@ -399,28 +506,33 @@ bool Pixoo64Panel::set_cs_inactive_() {
 }
 
 bool Pixoo64Panel::soft_start_rail_() {
-  if (this->power_output_ == nullptr || this->soft_start_duration_ms_ == 0 ||
-      this->soft_start_period_ms_ == 0) {
-    this->set_power_rail_(false);
-    return false;
-  }
-
-  this->power_output_->set_level(0.0f);
+  if (!this->set_power_rail_(false)) return false;
   uint32_t elapsed_ms = 0;
   while (elapsed_ms < this->soft_start_duration_ms_) {
     const uint32_t remaining_ms = this->soft_start_duration_ms_ - elapsed_ms;
     const uint32_t step_ms = this->soft_start_period_ms_ < remaining_ms
                                  ? this->soft_start_period_ms_
                                  : remaining_ms;
-    delay(step_ms);
+    // Ensure the first wait is not shortened by starting partway through a tick.
+    if (elapsed_ms == 0) {
+      delay(step_ms);
+    } else {
+      const TickType_t ticks = pdMS_TO_TICKS(step_ms);
+      vTaskDelay(ticks != 0 ? ticks : 1);
+    }
     elapsed_ms += step_ms;
-    this->power_output_->set_level(
-        static_cast<float>(elapsed_ms) /
-        static_cast<float>(this->soft_start_duration_ms_));
+    if (elapsed_ms == this->soft_start_duration_ms_) break;
+    const uint32_t duty = (elapsed_ms * kPowerPeriodTicks + this->soft_start_duration_ms_ / 2) /
+                          this->soft_start_duration_ms_;
+    esp_err_t error = ledc_set_duty(kPowerSpeed, kPowerChannel, duty);
+    if (error == ESP_OK) error = ledc_update_duty(kPowerSpeed, kPowerChannel);
+    if (error != ESP_OK) {
+      this->fail_power_rail_("step panel power ramp", error);
+      return false;
+    }
   }
 
-  // Full duty is a static high output, not continuous switching. ESPHome's
-  // LEDC adapter stops the channel and latches the pin high at level 1.0.
+  // Hold a static high level after the ramp rather than encoding full duty.
   return this->set_power_rail_(true);
 }
 
@@ -435,7 +547,9 @@ void Pixoo64Panel::dump_config() {
   ESP_LOGCONFIG(TAG, "  Panel soft-start: %lu ms over %lu ms periods",
                 static_cast<unsigned long>(this->soft_start_duration_ms_),
                 static_cast<unsigned long>(this->soft_start_period_ms_));
-  ESP_LOGCONFIG(TAG, "  Panel power rail: hardware PWM output");
+  ESP_LOGCONFIG(TAG, "  Panel power rail: GPIO%d, LEDC channel %lu at %lu Hz",
+                this->power_pin_, static_cast<unsigned long>(this->power_channel_),
+                static_cast<unsigned long>(this->power_frequency_hz_));
 }
 
 void IRAM_ATTR Pixoo64Panel::spi_post_callback_(spi_transaction_t *transaction) {

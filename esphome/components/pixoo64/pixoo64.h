@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "esphome/components/output/float_output.h"
 #include "esphome/core/component.h"
 #include "firmware_app.h"
 #include "pixoo_frame.h"
@@ -37,12 +36,13 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   void on_powerdown() override;
   void dump_config() override;
   float get_setup_priority() const override {
-    return setup_priority::HARDWARE - 0.5f;
+    // Drive the gate low before the ESPHome buzzer can reset the LEDC peripheral.
+    return setup_priority::HARDWARE + 0.5f;
   }
 
-  void set_power_output(output::FloatOutput *power_output) {
-    if (this->CanConfigure_()) this->power_output_ = power_output;
-  }
+  void set_power_pin(int pin) { if (this->CanConfigure_()) this->power_pin_ = pin; }
+  void set_power_channel(uint32_t channel) { if (this->CanConfigure_()) this->power_channel_ = channel; }
+  void set_power_frequency_hz(uint32_t hz) { if (this->CanConfigure_()) this->power_frequency_hz_ = hz; }
   void set_spi_mosi_pin(int pin) { if (this->CanConfigure_()) this->spi_mosi_pin_ = pin; }
   void set_spi_sclk_pin(int pin) { if (this->CanConfigure_()) this->spi_sclk_pin_ = pin; }
   void set_spi_cs_pin(int pin) { if (this->CanConfigure_()) this->spi_cs_pin_ = pin; }
@@ -110,7 +110,11 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   bool allocate_transfer_buffers_();
   void release_transfer_buffers_();
   void poll_panel_uart_();
+  esp_err_t drive_power_gpio_low_();
+  bool setup_power_rail_();
+  void release_power_rail_();
   bool set_power_rail_(bool on);
+  void fail_power_rail_(const char *operation, esp_err_t error);
   bool set_cs_inactive_();
   bool soft_start_rail_();
 
@@ -121,7 +125,9 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   size_t full_transaction_size_{0};
   uint8_t *continuation_{nullptr};
   size_t continuation_size_{0};
-  output::FloatOutput *power_output_{nullptr};
+  int power_pin_{-1};
+  uint32_t power_channel_{0};
+  uint32_t power_frequency_hz_{0};
   int spi_mosi_pin_{0};
   int spi_sclk_pin_{0};
   int spi_cs_pin_{0};
@@ -136,6 +142,9 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   bool spi_device_added_{false};
   bool uart_driver_installed_{false};
   bool cs_gpio_configured_{false};
+  bool power_gpio_ready_{false};
+  bool power_timer_configured_{false};
+  bool power_channel_configured_{false};
   LifecycleState lifecycle_state_{LifecycleState::kNew};
   bool power_on_{false};
   uint32_t last_power_on_delay_ms_{0};

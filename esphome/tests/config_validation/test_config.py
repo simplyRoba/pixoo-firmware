@@ -69,6 +69,19 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_panel_power_codegen(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
+            cwd=self.fixture, text=True, capture_output=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = (self.fixture / "esphome/.esphome/build/pixoo64/src/main.cpp").read_text()
+        self.assertIn("->set_power_pin(22);", generated)
+        self.assertIn("->set_power_channel(8);", generated)
+        self.assertIn("->set_power_frequency_hz(1000);", generated)
+        self.assertNotIn("panel_power_output", generated)
+        self.assertIn("buzzer_output->set_channel(0);", generated)
+
     def test_dashboard_catalog_and_legacy_options(self):
         script = """
 from pathlib import Path
@@ -585,11 +598,53 @@ for field in ('options', 'legacy_options'):
                 "now_playing requires configure and clear API actions",
             ),
             (
-                "panel power output",
+                "panel power GPIO",
                 "esphome/hardware/pixoo64_rev1.yaml",
-                "    channel: 8\n",
-                "    channel: 7\n",
-                "panel power_output must be an uninverted, full-range LEDC output on GPIO22, channel 8, at 1kHz",
+                '  pixoo64_rev1_panel_power_pin: "22"\n',
+                '  pixoo64_rev1_panel_power_pin: "21"\n',
+                "Unknown value '21'",
+            ),
+            (
+                "panel power channel",
+                "esphome/hardware/pixoo64_rev1.yaml",
+                '  pixoo64_rev1_panel_power_channel: "8"\n',
+                '  pixoo64_rev1_panel_power_channel: "7"\n',
+                "Unknown value '7'",
+            ),
+            (
+                "panel power frequency",
+                "esphome/hardware/pixoo64_rev1.yaml",
+                '  pixoo64_rev1_panel_power_frequency: "1kHz"\n',
+                '  pixoo64_rev1_panel_power_frequency: "2kHz"\n',
+                "Unknown value '2000.0'",
+            ),
+            (
+                "duplicate panel power GPIO",
+                "esphome/buzzer.yaml",
+                "    pin: ${pixoo64_rev1_buzzer_pin}",
+                "    pin: 22",
+                "Pin 22 is used in multiple places",
+            ),
+            (
+                "duplicate panel power channel",
+                "esphome/buzzer.yaml",
+                "    channel: 0",
+                "    channel: 8",
+                "LEDC channels 8 and 9 share the reserved panel power timer",
+            ),
+            (
+                "duplicate panel power timer",
+                "esphome/buzzer.yaml",
+                "    channel: 0",
+                "    channel: 9",
+                "LEDC channels 8 and 9 share the reserved panel power timer",
+            ),
+            (
+                "implicit LEDC allocation",
+                "esphome/buzzer.yaml",
+                "    channel: 0  # classic ESP32 high-speed channel 0; independent of panel power\n",
+                "",
+                "LEDC outputs must specify a channel with Pixoo64 panel power",
             ),
             (
                 "equalizer microphone wiring",

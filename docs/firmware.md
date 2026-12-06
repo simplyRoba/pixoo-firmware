@@ -35,7 +35,7 @@ RenderWorker (core 1) ────────────┘
         │ owns and ticks
         ▼
 FirmwareApp
-        ├── PanelPort ───────► Pixoo64Panel ─────► panel transport and power output
+        ├── PanelPort ───────► Pixoo64Panel ─────► panel transport and LED rail gate
         ├── RenderPort ──────► ContentController ─► dashboards and overlays
         │                                           ├► WeatherSource adapter
         │                                           └► NowPlayingSource adapter
@@ -92,7 +92,7 @@ The microphone callback uses a single-producer/single-consumer atomic handoff fo
 3. `pixoo_app` depends on `pixoo_protocol` for frame-output policy and otherwise communicates through its own value types and ports.
 4. ESPHome adapters depend inward on application ports, content models, and protocol types.
 5. Only YAML and Python code generation name and connect concrete adapters.
-6. Production board values originate in `esphome/hardware/pixoo64_rev1.yaml`; component schemas also encode required invariants such as the supported power-output binding. Protocol and application code contain no board pin assignments.
+6. Production board values originate in `esphome/hardware/pixoo64_rev1.yaml`; component schemas also encode required invariants such as the reserved panel power pin and timer. Protocol and application code contain no board pin assignments.
 7. Product state has one owner in `FirmwareApp`; ESPHome entity state is an external representation and input, not a second policy engine.
 
 ESPHome `packages:` organize YAML but do not create runtime boundaries. The files are merged before validation; cross-component wiring belongs in the device composition.
@@ -261,7 +261,11 @@ The microphone adapter captures I2S samples into retained windows. Completed win
 - owns hardware-resource setup and idempotent teardown state; and
 - rejects later operations once shutdown or teardown begins.
 
-The final DMA completion callback releases chip select. `FirmwareApp` owns when power and initialization occur. `FrameOutput` owns brightness scaling and unchanged-frame comparison; `Pixoo64Panel` supplies the production maximum resend interval. Soft-start values originate in the board profile; cold-start and repower settle delays are `FirmwareAppConfig` policy.
+The final DMA completion callback releases chip select. `FirmwareApp` owns when power and initialization occur. `FrameOutput` owns brightness scaling and unchanged-frame comparison; `Pixoo64Panel` supplies the production maximum resend interval.
+
+`Pixoo64Panel` exclusively owns the active-high LED rail gate. Component setup drives GPIO22 low before the worker starts. The worker configures ESP-IDF LEDC with zero duty on classic ESP32 channel 8 (low-speed channel 0, timer 0), at 1 kHz. The worker raises duty in nominal 1 ms steps over the board profile's 120 ms soft-start, then latches a steady high level and reports actual elapsed time to `FirmwareApp`. Cold-start and repower settle delays remain application policy. Power-off drains queued SPI transfers before latching the gate low. LEDC operation failures force the gate back to plain GPIO low; teardown leaves it low and releases the timer.
+
+The GPIO is not an ESPHome output. Configured ESPHome LEDC outputs must specify a channel and cannot use channel 8 or channel 9, which share the panel's timer. The RTTTL buzzer remains an ESPHome output on the separate high-speed channel 0.
 
 ## 7. Configuration ownership
 

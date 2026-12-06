@@ -224,7 +224,7 @@ The `CN1` LED power rail is gated by ESP32 **GPIO22** (a mainboard pin, not on t
 - GPIO22 high → `CN1` ~5V (LEDs can light); low → ~0.1V (LEDs dark, panel logic still alive on ribbon pin 14).
 - The panel logic rail (3V3, pin 14) is independent of this gate — panel logic stays up while the LED rail is off.
 
-**Inrush / brownout:** an abrupt rail turn-on draws converter-start and panel capacitor inrush that can sag 3V3 and reset the ESP32. The GPIO22 gate supports a controlled ramp instead of an abrupt transition.
+**Inrush / brownout:** an abrupt rail turn-on draws converter-start and panel capacitor inrush that can sag 3V3 and reset the ESP32. The replacement firmware uses a [controlled ramp](firmware.md#6-panel-boundary) on the GPIO22 gate.
 
 **Measured current at 5V input:** rail cut = 0.12A; rail on + panel blanked = 0.31A; rail on + dashboard = 0.39A.
 

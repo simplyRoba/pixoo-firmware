@@ -9,7 +9,6 @@ from esphome.components import (
     http_request,
     light,
     number,
-    output,
     rtttl,
     select,
     sensor,
@@ -29,9 +28,7 @@ from esphome.const import (
     CONF_INVERTED,
     CONF_LATITUDE,
     CONF_LONGITUDE,
-    CONF_MAX_POWER,
     CONF_INITIAL_OPTION,
-    CONF_MIN_POWER,
     CONF_NUMBER,
     CONF_OPTIONS,
     CONF_PIN,
@@ -45,7 +42,12 @@ from esphome.const import (
 )
 
 CONF_PANEL = "panel"
-CONF_PANEL_POWER_OUTPUT = "power_output"
+CONF_PANEL_POWER_PIN = "power_pin"
+CONF_PANEL_POWER_CHANNEL = "power_channel"
+CONF_PANEL_POWER_FREQUENCY = "power_frequency"
+PANEL_POWER_PIN = 22
+PANEL_POWER_CHANNEL = 8
+PANEL_POWER_FREQUENCY_HZ = 1000
 CONF_PANEL_SPI_MOSI_PIN = "spi_mosi_pin"
 CONF_PANEL_SPI_SCLK_PIN = "spi_sclk_pin"
 CONF_PANEL_SPI_CS_PIN = "spi_cs_pin"
@@ -205,11 +207,24 @@ def validate_panel_timing(config):
     return config
 
 
+def validate_panel_power_pin(value):
+    if isinstance(value, dict):
+        raise cv.Invalid("panel power_pin must be an exclusive GPIO number")
+    return cv.All(pins.internal_gpio_output_pin_number, cv.one_of(PANEL_POWER_PIN))(value)
+
+
 PANEL_SCHEMA = cv.All(
+    esp32.only_on_variant(supported=[esp32.VARIANT_ESP32]),
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(Pixoo64Panel),
-            cv.Required(CONF_PANEL_POWER_OUTPUT): cv.use_id(output.FloatOutput),
+            cv.Required(CONF_PANEL_POWER_PIN): validate_panel_power_pin,
+            cv.Required(CONF_PANEL_POWER_CHANNEL): cv.All(
+                cv.int_, cv.one_of(PANEL_POWER_CHANNEL)
+            ),
+            cv.Required(CONF_PANEL_POWER_FREQUENCY): cv.All(
+                cv.frequency, cv.one_of(PANEL_POWER_FREQUENCY_HZ)
+            ),
             cv.Required(CONF_PANEL_SPI_MOSI_PIN): pins.internal_gpio_output_pin_number,
             cv.Required(CONF_PANEL_SPI_SCLK_PIN): pins.internal_gpio_output_pin_number,
             cv.Required(CONF_PANEL_SPI_CS_PIN): pins.internal_gpio_output_pin_number,
@@ -608,27 +623,16 @@ async def begin_firmware_update_to_code(config, action_id, template_arg, args):
     return cg.new_Pvariable(action_id, template_arg, parent)
 
 
-def validate_panel_power_output(config):
+def validate_panel_power_timer(config):
     full_config = fv.full_config.get()
-    output_path = full_config.get_path_for_id(
-        config[CONF_PANEL][CONF_PANEL_POWER_OUTPUT]
-    )[:-1]
-    output_config = full_config.get_config_for_path(output_path)
-    pin_config = output_config.get(CONF_PIN, {})
-    if (
-        output_config.get(CONF_PLATFORM) != "ledc"
-        or pin_config.get(CONF_NUMBER) != 22
-        or output_config.get(CONF_CHANNEL) != 8
-        or output_config.get(CONF_FREQUENCY) != 1000.0
-        or output_config.get(CONF_INVERTED, False)
-        or pin_config.get(CONF_INVERTED, False)
-        or output_config.get(CONF_MIN_POWER, 0.0) != 0.0
-        or output_config.get(CONF_MAX_POWER, 1.0) != 1.0
-    ):
-        raise cv.Invalid(
-            "panel power_output must be an uninverted, full-range LEDC output "
-            "on GPIO22, channel 8, at 1kHz"
-        )
+    for output_config in full_config.get("output", []):
+        if output_config.get(CONF_PLATFORM) != "ledc":
+            continue
+        channel = output_config.get(CONF_CHANNEL)
+        if channel is None:
+            raise cv.Invalid("LEDC outputs must specify a channel with Pixoo64 panel power")
+        if channel in (PANEL_POWER_CHANNEL, PANEL_POWER_CHANNEL + 1):
+            raise cv.Invalid("LEDC channels 8 and 9 share the reserved panel power timer")
     return config
 
 
@@ -824,7 +828,7 @@ def validate_button_inputs(config):
 
 
 FINAL_VALIDATE_SCHEMA = cv.All(
-    validate_panel_power_output,
+    validate_panel_power_timer,
     validate_renderer_wiring,
     validate_now_playing_renderer,
     validate_dashboard_select,
@@ -837,6 +841,7 @@ FINAL_VALIDATE_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    esp32.include_builtin_idf_component("esp_driver_ledc")
     cg.add_build_flag("-Wl,--wrap=xTaskCreateStaticPinnedToCore")
     cg.add_global(
         cg.RawStatement('#include "esphome/components/pixoo64/http_request_gate.h"')
@@ -847,11 +852,9 @@ async def to_code(config):
     panel_config = config[CONF_PANEL]
     panel = cg.new_Pvariable(panel_config[CONF_ID])
     await cg.register_component(panel, panel_config)
-    cg.add(
-        panel.set_power_output(
-            await cg.get_variable(panel_config[CONF_PANEL_POWER_OUTPUT])
-        )
-    )
+    cg.add(panel.set_power_pin(panel_config[CONF_PANEL_POWER_PIN]))
+    cg.add(panel.set_power_channel(panel_config[CONF_PANEL_POWER_CHANNEL]))
+    cg.add(panel.set_power_frequency_hz(int(panel_config[CONF_PANEL_POWER_FREQUENCY])))
     cg.add(panel.set_spi_mosi_pin(panel_config[CONF_PANEL_SPI_MOSI_PIN]))
     cg.add(panel.set_spi_sclk_pin(panel_config[CONF_PANEL_SPI_SCLK_PIN]))
     cg.add(panel.set_spi_cs_pin(panel_config[CONF_PANEL_SPI_CS_PIN]))
