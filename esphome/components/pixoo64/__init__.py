@@ -786,9 +786,8 @@ def validate_shared_http_wiring(config):
         raise cv.Invalid("shared transport must be the top-level http_request")
     transport = full_config.get_config_for_path(transport_path)
     if (transport.get("timeout").total_milliseconds != 5000 or
-            transport.get(http_request.CONF_FOLLOW_REDIRECTS) is not False or
-            transport.get(http_request.CONF_VERIFY_SSL) is not False):
-        raise cv.Invalid("shared panel_http must use timeout 5s, follow_redirects false, and verify_ssl false")
+            transport.get(http_request.CONF_FOLLOW_REDIRECTS) is not False):
+        raise cv.Invalid("shared panel_http must use timeout 5s and follow_redirects false")
     return config
 
 

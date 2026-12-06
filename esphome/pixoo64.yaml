@@ -249,13 +249,12 @@ ota:
     on_error:
       - lambda: id(pixoo_firmware).EndFirmwareUpdate();
 
-# TLS certificate verification is off: no root CA bundle is bundled on this
-# build. The shared transport is serialized by panel_http_gate.
+# Weather and artwork share this transport through panel_http_gate.
 http_request:
   id: panel_http
   timeout: 5s
   follow_redirects: false
-  verify_ssl: false
+  verify_ssl: true
 
 time:
   - platform: sntp

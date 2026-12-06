@@ -69,6 +69,29 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_production_shared_http_codegen(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
+            cwd=self.fixture, text=True, capture_output=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = (self.fixture / "esphome/.esphome/build/pixoo64/src/main.cpp").read_text()
+        for statement in (
+            "panel_http->set_timeout(5000);",
+            "panel_http->set_follow_redirects(false);",
+            "panel_http->set_verify_ssl(true);",
+        ):
+            self.assertIn(statement, generated)
+
+    def test_custom_composition_can_disable_certificate_verification(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            repo = Path(tempdir) / "repo"
+            shutil.copytree(self.fixture, repo, ignore=shutil.ignore_patterns(".esphome"))
+            path = repo / "esphome/pixoo64.yaml"
+            path.write_text(path.read_text().replace("  verify_ssl: true\n", "  verify_ssl: false\n", 1))
+            result = self.run_config(repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_panel_power_codegen(self):
         result = subprocess.run(
             [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
@@ -484,7 +507,14 @@ for field in ('options', 'legacy_options'):
                 "esphome/pixoo64.yaml",
                 "  follow_redirects: false\n",
                 "  follow_redirects: true\n",
-                "shared panel_http must use timeout 5s, follow_redirects false, and verify_ssl false",
+                "shared panel_http must use timeout 5s and follow_redirects false",
+            ),
+            (
+                "shared panel transport timeout policy",
+                "esphome/pixoo64.yaml",
+                "  timeout: 5s\n",
+                "  timeout: 6s\n",
+                "shared panel_http must use timeout 5s and follow_redirects false",
             ),
             (
                 "shared panel transport name",
