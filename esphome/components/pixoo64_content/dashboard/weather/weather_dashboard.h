@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "dashboard/dashboard.h"
 #include "forecast_face.h"
 #include "landscape_face.h"
@@ -48,27 +50,47 @@ class WeatherDashboard : public Dashboard {
                                       : PreparationState::kPreparing;
   }
 
-  bool HasPresentation() const override { return this->ReadyToShow(); }
+  PreparationState PrepareToShow(uint32_t) override {
+    if (!this->available() || !this->weather_.has_source())
+      return PreparationState::kUnavailable;
+    this->weather_.BuildView(this->view_);
+    this->first_frame_prepared_ = this->view_.has_value();
+    return this->first_frame_prepared_ ? PreparationState::kReady
+                                       : PreparationState::kPreparing;
+  }
+
+  bool HasPresentation() const override { return this->view_.has_value(); }
 
   void OnShow(uint32_t now_ms) override {
     if (this->face_ != nullptr)
       this->face_->OnShow(now_ms);
   }
 
+  void OnHide(uint32_t) override {
+    this->first_frame_prepared_ = false;
+    this->view_.reset();
+  }
+
   void Tick(uint32_t now_ms) override {
     this->weather_.RequestRefresh();
-    if (this->face_ != nullptr && this->weather_.available())
-      this->face_->Tick(this->weather_.BuildView(), now_ms);
+    if (!this->first_frame_prepared_)
+      this->weather_.BuildView(this->view_);
+    this->first_frame_prepared_ = false;
+    if (this->face_ != nullptr && this->view_)
+      this->face_->Tick(*this->view_, now_ms);
   }
 
   void Render(display::Display &display) const override {
-    this->face_->Render(display, this->weather_.BuildView(), this->fonts_);
+    if (this->face_ != nullptr && this->view_)
+      this->face_->Render(display, *this->view_, this->fonts_);
   }
 
  protected:
   WeatherFonts fonts_;
   ::esphome::pixoo64::weather::WeatherModel weather_;
   WeatherFace *face_{nullptr};
+  std::optional<weather::WeatherViewModel> view_;
+  bool first_frame_prepared_{false};
 };
 
 class ForecastWeatherDashboard : public WeatherDashboard {

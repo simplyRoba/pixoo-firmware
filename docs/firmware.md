@@ -214,7 +214,7 @@ Clock, equalizer, and weather dashboards split common policy from presentation:
 
 - `ClockDashboard` delegates animation and drawing to a `WatchFace`.
 - `EqualizerDashboard` owns smoothing and peak behavior and delegates to an `EqualizerFace`.
-- `WeatherDashboard` obtains a coherent source snapshot, builds its view model, and delegates to a `WeatherFace`.
+- `WeatherDashboard` builds one view per base frame from a coherent source snapshot and the captured clock. Handoff stages the first view; the `WeatherFace` uses the same view to advance animation and draw. A missing or invalidated snapshot leaves no view, so the controller resumes preparation rather than drawing default weather.
 
 Faces are selected through ordinary dashboard IDs at composition time. There is no second runtime face selector.
 

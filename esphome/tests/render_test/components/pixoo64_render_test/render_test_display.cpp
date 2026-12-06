@@ -10,6 +10,7 @@
 #include <map>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <utility>
 #include <cerrno>
 #include <fcntl.h>
@@ -18,6 +19,7 @@
 #include "dashboard/ddp_dashboard.h"
 #include "dashboard/now_playing/now_playing_dashboard.h"
 #include "dashboard/clock/shadow_face.h"
+#include "dashboard/weather/weather_dashboard.h"
 #include "dashboard/weather/weather_icon.h"
 #include "dashboard/weather/weather_model.h"
 #include "esphome/components/pixoo64_content/blend_canvas.h"
@@ -338,7 +340,7 @@ bool CheckShadowSecondContinuity() {
   return true;
 }
 
-bool CheckWeatherSnapshot() {
+bool CheckWeatherSnapshot(font::Font *font) {
   class Source final : public pixoo::WeatherSource {
    public:
     void RequestRefresh() override {}
@@ -349,28 +351,104 @@ bool CheckWeatherSnapshot() {
       pixoo::WeatherSnapshot snapshot{};
       snapshot.available = available;
       snapshot.data.has_temperature = true;
-      snapshot.data.temperature = 23;
+      snapshot.data.temperature = temperature;
       return snapshot;
     }
     mutable unsigned snapshot_reads{0};
     mutable unsigned legacy_reads{0};
     bool available{true};
+    float temperature{23};
   } source;
   pixoo64::weather::WeatherModel model;
   model.set_source(&source);
-  auto view = model.BuildView();
-  bool valid = source.snapshot_reads == 1 && source.legacy_reads == 0 &&
-               view.has_temperature && view.temperature == 23 &&
-               view.coverage_label != nullptr &&
-               std::strcmp(view.coverage_label, "NO CLOCK") == 0 &&
-               !view.hours[0].valid && !view.sky.valid && view.time_text.empty();
+  std::optional<pixoo64::weather::WeatherViewModel> view;
+  model.BuildView(view);
+  bool valid = source.snapshot_reads == 1 && source.legacy_reads == 0 && view &&
+               view->has_temperature && view->temperature == 23 &&
+               view->coverage_label != nullptr &&
+               std::strcmp(view->coverage_label, "NO CLOCK") == 0 &&
+               !view->hours[0].valid && !view->sky.valid && view->time_text.empty();
   source.available = false;
-  view = model.BuildView();
-  valid &= source.snapshot_reads == 2 && source.legacy_reads == 0 &&
-           !view.has_temperature;
+  model.BuildView(view);
+  valid &= source.snapshot_reads == 2 && source.legacy_reads == 0 && !view;
   std::printf("render test: %s coherent weather snapshot\n",
               valid ? "ok" : "FAILED");
-  return valid;
+
+  using namespace pixoo64::dashboard;
+  using weather::WeatherViewModel;
+  WeatherDashboard dashboard;
+  class Face final : public weather::WeatherFace {
+   public:
+    Face(Source &source, WeatherDashboard &dashboard)
+        : source(source), dashboard(dashboard) {}
+    void Tick(const WeatherViewModel &view, uint32_t) override {
+      ++ticks;
+      tick_temperature = view.temperature;
+      tick_time = view.time_text;
+      // Publish new inputs after the animation has consumed this frame's view.
+      source.temperature += 10;
+      dashboard.set_fixed_time(1636258500 + ticks * 3600);
+      if (ticks == 2)
+        source.available = false;
+    }
+    void Render(display::Display &display, const WeatherViewModel &view,
+                const weather::WeatherFonts &) const override {
+      ++draws;
+      coherent &= view.has_temperature && view.temperature == tick_temperature &&
+                  !view.time_text.empty() && view.time_text == tick_time;
+      display.fill(Color(45, 80, 110));
+    }
+    Source &source;
+    WeatherDashboard &dashboard;
+    std::string tick_time;
+    float tick_temperature{0};
+    unsigned ticks{0};
+    mutable unsigned draws{0};
+    mutable bool coherent{true};
+  } face(source, dashboard);
+  dashboard.set_source(&source);
+  dashboard.set_fixed_time(1636258500);
+  dashboard.set_font_small(font);
+  dashboard.set_font_big(font);
+  dashboard.set_face(&face);
+  dashboard.set_id("weather");
+  pixoo64::content::ContentController controller;
+  controller.setup();
+  controller.add_dashboard(&dashboard);
+  controller.set_default_dashboard(dashboard.id());
+  pixoo::FrameView frame;
+  const auto render = [&](uint32_t now_ms) {
+    const auto reads = source.snapshot_reads;
+    return controller.RenderContent(now_ms, dashboard.id(), {}, nullptr, 0,
+                                    true, false, true, false, &frame) &&
+           frame.valid() && source.snapshot_reads == reads + 1;
+  };
+  bool frame_valid = render(0) && !dashboard.HasPresentation() &&
+                     face.ticks == 0 && face.draws == 0;
+  std::vector<uint8_t> loading;
+  if (frame.valid())
+    loading.assign(frame.data, frame.data + frame.size);
+  frame_valid &= std::any_of(loading.begin(), loading.end(), [](uint8_t v) { return v != 0; });
+  source.available = true;
+  frame_valid &= render(50) && dashboard.HasPresentation() && face.ticks == 1 &&
+                 face.draws == 1 && face.tick_temperature == 23 && face.coherent;
+  const auto first_time = face.tick_time;
+  frame_valid &= render(100) && dashboard.HasPresentation() && face.ticks == 2 &&
+                 face.draws == 2 && face.tick_temperature == 33 && face.coherent &&
+                 face.tick_time != first_time;
+  // The invalidated snapshot cannot animate or draw on the next frame.
+  frame_valid &= render(150) && !dashboard.HasPresentation() && face.ticks == 2 &&
+                 face.draws == 2 && loading.size() == frame.size &&
+                 std::equal(loading.begin(), loading.end(), frame.data);
+  source.available = true;
+  frame_valid &= render(200) && dashboard.HasPresentation() && face.ticks == 3 &&
+                 face.draws == 3 && face.tick_temperature == 43 && face.coherent &&
+                 source.legacy_reads == 0;
+  controller.HideBaseContent(201);
+  frame_valid &= !dashboard.HasPresentation();
+  std::printf("render test: %s weather frame view across source and clock changes\n",
+              frame_valid ? "ok" : "FAILED");
+  return valid && frame_valid;
 }
 
 #if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
@@ -415,30 +493,31 @@ bool CheckWeatherTimestamps() {
   pixoo64::weather::WeatherModel model;
   model.set_source(&source);
   model.set_fixed_time(fall + 900);
-  auto view = model.BuildView();
-  valid &= view.coverage_label == nullptr && view.temperature == 23 &&
-           view.time_text == "00:15" && view.has_high && view.high == 30 &&
-           view.hours[0].label == "1" && view.hours[0].temperature == 11 &&
-           view.hours[1].label == "1" && view.hours[1].temperature == 12 &&
-           view.hours[2].label == "2";
+  std::optional<pixoo64::weather::WeatherViewModel> view;
+  model.BuildView(view);
+  valid &= view && view->coverage_label == nullptr && view->temperature == 23 &&
+           view->time_text == "00:15" && view->has_high && view->high == 30 &&
+           view->hours[0].label == "1" && view->hours[0].temperature == 11 &&
+           view->hours[1].label == "1" && view->hours[1].temperature == 12 &&
+           view->hours[2].label == "2";
   model.set_fixed_time(fall + 7200 + 900);
-  view = model.BuildView();
-  valid &= view.time_text == "01:15" && view.temperature == 12 &&
-           !view.has_feels_like && !view.has_humidity;
+  model.BuildView(view);
+  valid &= view && view->time_text == "01:15" && view->temperature == 12 &&
+           !view->has_feels_like && !view->has_humidity;
 
   // A panel timezone change only relabels the same selected row and columns.
   time::set_global_tz({-19800});
   model.CaptureTime();
-  view = model.BuildView();
-  valid &= view.time_text == "11:45" && view.temperature == 12 &&
-           view.hours[0].label == "12:30" && view.hours[0].temperature == 13;
+  model.BuildView(view);
+  valid &= view && view->time_text == "11:45" && view->temperature == 12 &&
+           view->hours[0].label == "12:30" && view->hours[0].temperature == 13;
 
   // The repeated wall-clock hour on later days cannot select this snapshot.
   for (const int days : {1, 3}) {
     model.set_fixed_time(fall + 7200 + 900 + days * pixoo::kWeatherDaySeconds);
-    view = model.BuildView();
-    valid &= view.coverage_label != nullptr && std::strcmp(view.coverage_label, "STALE") == 0 &&
-             view.temperature == 23 && !view.hours[0].valid && !view.has_high;
+    model.BuildView(view);
+    valid &= view && view->coverage_label != nullptr && std::strcmp(view->coverage_label, "STALE") == 0 &&
+             view->temperature == 23 && !view->hours[0].valid && !view->has_high;
   }
 
   // 05:00 UTC is midnight in New York before spring-forward.
@@ -449,9 +528,9 @@ bool CheckWeatherTimestamps() {
     source.data.hours[i].epoch += shift;
   time::set_global_tz(eastern);
   model.set_fixed_time(spring + 900);
-  view = model.BuildView();
-  valid &= view.temperature == 23 && view.hours[0].label == "1" &&
-           view.hours[1].label == "3" && view.hours[2].label == "4";
+  model.BuildView(view);
+  valid &= view && view->temperature == 23 && view->hours[0].label == "1" &&
+           view->hours[1].label == "3" && view->hours[2].label == "4";
   time::set_global_tz(saved_tz);
   std::printf("render test: %s provider timestamps, timezone/DST and stale coverage\n",
               valid ? "ok" : "FAILED");
@@ -508,7 +587,7 @@ void RenderTestDisplay::setup() {
     int failures = CheckBlendSpans() ? 0 : 1;
     failures += CheckGrayscaleSpans() ? 0 : 1;
     failures += CheckInputCapture() ? 0 : 1;
-    failures += CheckWeatherSnapshot() ? 0 : 1;
+    failures += CheckWeatherSnapshot(this->notification_font_) ? 0 : 1;
 #if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
     failures += CheckWeatherTimestamps() ? 0 : 1;
 #endif

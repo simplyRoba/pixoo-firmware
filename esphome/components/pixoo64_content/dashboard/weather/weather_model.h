@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdio>
+#include <optional>
 #include <string>
 
 #include "esphome/components/pixoo64_content/input_snapshot.h"
@@ -59,22 +60,23 @@ class WeatherModel {
     return this->source_ != nullptr && this->source_->ReadSnapshot().available;
   }
 
-  WeatherViewModel BuildView() const {
-    WeatherViewModel v;
+  void BuildView(std::optional<WeatherViewModel> &view) const {
+    view.reset();
+    if (this->source_ == nullptr)
+      return;
+    const auto snapshot = this->source_->ReadSnapshot();
+    if (!snapshot.available)
+      return;
+
+    auto &v = view.emplace();
     const auto clock = this->time_snapshot_.Get();
     const auto &now = clock.now;
     const bool have_time = now.is_valid();
-    if (this->source_ != nullptr) {
-      const auto snapshot = this->source_->ReadSnapshot();
-      if (snapshot.available) {
-        const auto &d = snapshot.data;
-        this->fill_from_data_(v, d, clock, have_time);
-        if (have_time && d.has_location)
-          v.sky = this->sky_state_(now.timestamp, d.latitude, d.longitude);
-      }
-    }
+    const auto &d = snapshot.data;
+    this->fill_from_data_(v, d, clock, have_time);
+    if (have_time && d.has_location)
+      v.sky = this->sky_state_(now.timestamp, d.latitude, d.longitude);
     this->fill_time_(v, now, have_time);
-    return v;
   }
 
  protected:
@@ -175,8 +177,7 @@ class WeatherModel {
   time_t fixed_epoch_{0};
   bool has_fixed_time_{false};
 
-  // BuildView runs for both Tick and Render. Cache the astronomy result within
-  // each UTC second; weather values and formatted time remain live.
+  // Frames within the same UTC second at the same location share astronomy.
   mutable bool sky_cache_valid_{false};
   mutable time_t sky_cache_epoch_{0};
   mutable float sky_cache_latitude_{0.0f};
