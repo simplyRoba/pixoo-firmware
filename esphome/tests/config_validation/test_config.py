@@ -69,6 +69,30 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_app_requires_finite_update_interval_with_or_without_metrics(self):
+        for metrics in (True, False):
+            with self.subTest(metrics=metrics), tempfile.TemporaryDirectory() as tempdir:
+                repo = Path(tempdir) / "repo"
+                shutil.copytree(self.fixture, repo, ignore=shutil.ignore_patterns(".esphome"))
+                path = repo / "esphome/pixoo64.yaml"
+                text = path.read_text(encoding="utf-8")
+                if not metrics:
+                    package = "  monitoring: !include monitoring.yaml\n"
+                    self.assertEqual(text.count(package), 1)
+                    text = text.replace(package, "")
+                    path.write_text(text, encoding="utf-8")
+                    result = self.run_config(repo)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                interval = "  update_interval: 5ms\n"
+                self.assertEqual(text.count(interval), 1)
+                # The oversized interval would narrow to the disabled uint32_t sentinel.
+                for invalid in ("never", "8589934591ms"):
+                    with self.subTest(interval=invalid):
+                        path.write_text(text.replace(interval, f"  update_interval: {invalid}\n"), encoding="utf-8")
+                        result = self.run_config(repo)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("pixoo64 requires a finite update_interval", result.stdout + result.stderr)
+
     def test_production_shared_http_codegen(self):
         result = subprocess.run(
             [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
@@ -756,19 +780,6 @@ for field in ('options', 'legacy_options'):
                 "    window: 30s\n",
                 "    window: 5000000s\n",
                 "frame metrics window must not exceed 2147483647 milliseconds",
-            ),
-            (
-                "frame metrics schedule",
-                "esphome/pixoo64.yaml",
-                """pixoo64:
-  id: pixoo_firmware
-  update_interval: 5ms
-""",
-                """pixoo64:
-  id: pixoo_firmware
-  update_interval: never
-""",
-                "frame metrics require a finite update_interval",
             ),
             (
                 "dashboard frame interval",

@@ -2200,11 +2200,10 @@ static void test_reboot_uses_typed_system_port() {
   FirmwareApp app(panel, renderer, &sound, nullptr, nullptr,
                   FirmwareAppConfig{}, &system);
   app.Reboot();
-  TEST_ASSERT_EQUAL(1, sound.stop_calls);
+  TEST_ASSERT_EQUAL(0, sound.stop_calls);
   TEST_ASSERT_EQUAL(1, system.reboot_calls);
   TEST_ASSERT_EQUAL(0, system.factory_reset_calls);
-  AssertEvent(events, 0, "sound:stop");
-  AssertEvent(events, 1, "system:reboot");
+  AssertEvent(events, 0, "system:reboot");
 }
 
 static void test_factory_reset_uses_typed_system_port() {
@@ -2216,11 +2215,10 @@ static void test_factory_reset_uses_typed_system_port() {
   FirmwareApp app(panel, renderer, &sound, nullptr, nullptr,
                   FirmwareAppConfig{}, &system);
   app.FactoryReset();
-  TEST_ASSERT_EQUAL(1, sound.stop_calls);
+  TEST_ASSERT_EQUAL(0, sound.stop_calls);
   TEST_ASSERT_EQUAL(0, system.reboot_calls);
   TEST_ASSERT_EQUAL(1, system.factory_reset_calls);
-  AssertEvent(events, 0, "sound:stop");
-  AssertEvent(events, 1, "system:factory-reset");
+  AssertEvent(events, 0, "system:factory-reset");
 }
 
 static void test_inbound_user_light_never_publishes_to_sink() {

@@ -987,13 +987,11 @@ void FirmwareApp::ClearOverlayQueue(uint32_t now_ms) {
 }
 
 void FirmwareApp::Reboot() {
-  this->StopSound_();
   if (this->system_ != nullptr)
     this->system_->Reboot();
 }
 
 void FirmwareApp::FactoryReset() {
-  this->StopSound_();
   if (this->system_ != nullptr)
     this->system_->FactoryReset();
 }

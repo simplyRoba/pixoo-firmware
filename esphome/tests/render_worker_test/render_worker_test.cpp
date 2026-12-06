@@ -55,6 +55,7 @@ struct Probe {
   bool released = false;
   int setup = 0, shutdown = 0, content = 0, present = 0, forced = 0;
   int overlays = 0, loops = 0;
+  std::atomic<unsigned> worker_delays{0};
   const uint8_t *buffer = nullptr;
   TaskHandle_t owner = nullptr;
   std::string dashboard;
@@ -615,22 +616,101 @@ void test_delayed_commands_and_coalescing() {
   join_tasks();
 }
 
-void test_system_output_latch() {
-  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+constexpr uint32_t kOutputCapacity = 32;
+
+void submit_elevation(RenderWorker &worker, uint32_t sequence) {
+  WorkerCommand cmd;
+  cmd.kind = WorkerCommandKind::kSolarElevation;
+  cmd.sequence = sequence;
+  cmd.value = sequence % 2 ? 6.0f : -6.0f;
+  submit(worker, std::move(cmd));
+}
+
+void fill_output_fifo(RenderWorker &worker) {
+  assert(worker.Start({false, .4f}, "default", {true, 1.0f, .2f}));
+  std::vector<WorkerOutput> startup; drain(worker, startup);
+  for (uint32_t i = 1; i <= kOutputCapacity; ++i) {
+    submit_elevation(worker, i);
+    processed(worker, i);
+  }
+}
+
+void block_on_light_output(RenderWorker &worker) {
+  const unsigned before = probe->worker_delays.load();
+  submit_elevation(worker, kOutputCapacity + 1);
+  // Wait for repeated yields with no completed command: the worker is retrying
+  // the full FIFO rather than merely waiting to take the command.
+  poll([&] { return probe->worker_delays.load() >= before + 2; });
+  assert(worker.State().processed_sequence == kOutputCapacity);
+}
+
+void expect_light_output(RenderWorker &worker, uint32_t sequence) {
+  WorkerOutput output;
+  assert(worker.ReadOutput(&output) && output.kind == WorkerOutputKind::kLight);
+  assert(output.sequence == sequence && output.light.brightness == (sequence % 2 ? 1.0f : .2f));
+}
+
+void test_reboot_with_full_output_fifo(bool blocked) {
+  Probe p; probe = &p; Renderer renderer;
   {
-    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0); start_running(worker);
-    block_next(worker, 1);
-    std::vector<WorkerOutput> initial; drain(worker, initial);
-    for (int i = 0; i < 32; ++i) worker.Play(pixoo::Sound::kChirp);
-    worker.Reboot();
-    worker.FactoryReset();
-    worker.Reboot();
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    fill_output_fifo(worker);
+    if (blocked) block_on_light_output(worker);
+    assert(worker.RequestReboot());
+    // The later OTA acknowledgement observes the reboot barrier without
+    // consuming any output. An off panel has no capture or frame to suspend.
+    assert(worker.RequestFirmwareUpdate(42));
+    poll([&] { return worker.State().update_completed_sequence == 42; });
+    WorkerOutput output;
+    assert(worker.ReadOutput(&output) && output.kind == WorkerOutputKind::kReboot);
+    for (uint32_t i = 1; i <= kOutputCapacity; ++i) expect_light_output(worker, i);
+    assert(!worker.ReadOutput(&output));
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_factory_reset_with_full_output_fifo() {
+  Probe p; probe = &p; Renderer renderer;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    fill_output_fifo(worker);
+    WorkerCommand pressed; pressed.kind = WorkerCommandKind::kPowerPressed;
+    pressed.sequence = kOutputCapacity + 1;
+    submit(worker, std::move(pressed));
+    advance(10000);
+    WorkerCommand released; released.kind = WorkerCommandKind::kPowerReleased;
+    released.sequence = kOutputCapacity + 2;
+    submit(worker, std::move(released));
+    processed(worker, kOutputCapacity + 2);
+    assert(worker.RequestReboot());
+    assert(worker.RequestFirmwareUpdate(42));
+    poll([&] { return worker.State().update_completed_sequence == 42; });
     WorkerOutput output;
     assert(worker.ReadOutput(&output) && output.kind == WorkerOutputKind::kFactoryReset);
-    for (int i = 0; i < 32; ++i)
-      assert(worker.ReadOutput(&output) && output.kind == WorkerOutputKind::kSoundPlay);
+    for (uint32_t i = 1; i <= kOutputCapacity; ++i) expect_light_output(worker, i);
     assert(!worker.ReadOutput(&output));
-    unblock(); worker.RequestStop(); poll([&] { return worker.IsStopped(); });
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_update_retains_blocked_output() {
+  Probe p; probe = &p; Renderer renderer;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    fill_output_fifo(worker);
+    block_on_light_output(worker);
+    assert(worker.RequestFirmwareUpdate(42));
+    const unsigned before = p.worker_delays.load();
+    poll([&] { return p.worker_delays.load() >= before + 2 || worker.State().update_completed_sequence == 42; });
+    assert(worker.State().update_completed_sequence != 42);
+    expect_light_output(worker, 1);
+    poll([&] { return worker.State().update_completed_sequence == 42; });
+    for (uint32_t i = 2; i <= kOutputCapacity + 1; ++i) expect_light_output(worker, i);
+    WorkerOutput output;
+    assert(!worker.ReadOutput(&output));
+    worker.RequestStop();
   }
   join_tasks();
 }
@@ -886,7 +966,10 @@ uint32_t ulTaskNotifyTake(int clear, TickType_t ticks) {
   current_task->cv.wait_for(lock, std::chrono::milliseconds(ticks), [] { return current_task->notifications != 0; });
   auto count = current_task->notifications; if (count) { if (clear) current_task->notifications = 0; else --current_task->notifications; } return count;
 }
-void vTaskDelay(TickType_t ticks) { std::this_thread::sleep_for(std::chrono::milliseconds(ticks)); }
+void vTaskDelay(TickType_t ticks) {
+  if (current_task) ++probe->worker_delays;
+  std::this_thread::sleep_for(std::chrono::milliseconds(ticks));
+}
 void vTaskDelete(TaskHandle_t handle) { assert(handle == nullptr && current_task); }
 void esp_restart() { std::abort(); }
 namespace esphome {
@@ -923,7 +1006,9 @@ int main() {
   test_solar_power_only_preserves_restored_manual_brightness(true);
   test_final_light_snapshot_without_poll(false);
   test_final_light_snapshot_without_poll(true);
-  test_delayed_commands_and_coalescing(); test_system_output_latch();
+  test_delayed_commands_and_coalescing();
+  test_reboot_with_full_output_fifo(false); test_reboot_with_full_output_fifo(true);
+  test_factory_reset_with_full_output_fifo(); test_update_retains_blocked_output();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
   test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();
   std::cout << "render worker threaded tests passed; sizeof(WorkerCommand)=" << sizeof(WorkerCommand) << "; sizeof(RenderWorker)=" << sizeof(RenderWorker) << "\n";

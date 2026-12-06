@@ -367,6 +367,8 @@ void RenderWorker::Emit_(WorkerOutput output) {
   }
   while (!stop_requested_.load(std::memory_order_acquire)) {
     if (outputs_.TryPush(std::move(output))) return;
+    // A pending reboot must reach the control latch without waiting for the FIFO.
+    if (reboot_requested_.load(std::memory_order_acquire)) return;
     vTaskDelay(WaitTicks(1));
   }
 }

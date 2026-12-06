@@ -316,12 +316,12 @@ FRAME_METRICS_SCHEMA = cv.All(
 )
 
 
-def validate_frame_metrics_schedule(config):
-    if (
-        CONF_FRAME_METRICS in config
-        and config[CONF_UPDATE_INTERVAL].total_milliseconds == SCHEDULER_DONT_RUN
-    ):
-        raise cv.Invalid("frame metrics require a finite update_interval")
+def validate_app_update_interval(config):
+    if config[CONF_UPDATE_INTERVAL].total_milliseconds >= SCHEDULER_DONT_RUN:
+        raise cv.Invalid(
+            "pixoo64 requires a finite update_interval to service worker outputs",
+            path=[CONF_UPDATE_INTERVAL],
+        )
     return config
 
 
@@ -397,7 +397,7 @@ CONFIG_SCHEMA = cv.Schema(
     }
 ).extend(cv.polling_component_schema("33ms"))
 
-CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_frame_metrics_schedule)
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_app_update_interval)
 
 SHOW_NOTIFICATION_SCHEMA = cv.Schema(
     {

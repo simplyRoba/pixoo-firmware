@@ -132,6 +132,7 @@ struct SolarBrightnessConfig {
 class SystemPort {
  public:
   virtual ~SystemPort() = default;
+  // The system adapter stops sound as part of executing either restart.
   virtual void Reboot() = 0;
   virtual void FactoryReset() = 0;
 };
