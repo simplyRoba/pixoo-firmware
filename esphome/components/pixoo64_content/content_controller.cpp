@@ -19,6 +19,7 @@ namespace esphome::pixoo64::content {
 namespace {
 
 static const char *const TAG = "pixoo64.content";
+constexpr uint32_t kDashboardHandoffGraceMs = 3000;
 
 }  // namespace
 
@@ -481,6 +482,12 @@ void ContentController::HideVisible_(uint32_t now_ms) {
   this->capture_visible_.store(nullptr, std::memory_order_release);
 }
 
+void ContentController::BeginPreparation_(Dashboard *dashboard, uint32_t now_ms) {
+  this->pending_ = dashboard;
+  this->pending_started_ms_ = now_ms;
+  this->pending_waiting_ = false;
+}
+
 void ContentController::CancelPending_(uint32_t now_ms) {
   if (this->pending_ == nullptr)
     return;
@@ -539,6 +546,28 @@ void ContentController::DrawLoading_(uint32_t now_ms) {
                       static_cast<uint8_t>(segment.blue * level / 255));
     this->line(segment.inner_x, segment.inner_y, segment.outer_x,
                segment.outer_y, color);
+  }
+}
+
+void ContentController::DrawWaitingLabel_(uint32_t now_ms) {
+  auto *font = this->firmware_update_detail_font_;
+  if (font == nullptr)
+    return;
+
+  this->print(32, 45, font, Color(120, 209, 255),
+              display::TextAlign::TOP_CENTER, "WAITING FOR");
+  const char *id = this->pending_->id().c_str();
+  int x, y, width, height;
+  this->get_text_bounds(0, 0, id, font, display::TextAlign::TOP_LEFT,
+                        &x, &y, &width, &height);
+  const Color ink(244, 244, 244);
+  if (width <= pixoo::kWidth) {
+    this->print(32, 54, font, ink, display::TextAlign::TOP_CENTER, id);
+  } else {
+    const int travel = width - pixoo::kWidth;
+    const int phase = ((now_ms - this->pending_started_ms_) / 50u) % (travel + 24u);
+    this->print(-std::clamp(phase - 12, 0, travel), 54, font, ink,
+                display::TextAlign::TOP_LEFT, id);
   }
 }
 
@@ -765,7 +794,7 @@ bool ContentController::RenderContent(
       this->CancelPending_(now_ms);
     if (requested != nullptr && requested != this->visible_ &&
         this->pending_ == nullptr)
-      this->pending_ = requested;
+      this->BeginPreparation_(requested, now_ms);
     if (this->pending_ != nullptr)
       this->pending_->Prepare(now_ms);
   } else {
@@ -784,18 +813,25 @@ bool ContentController::RenderContent(
       Dashboard *lost = this->visible_;
       this->HideVisible_(now_ms);
       if (this->pending_ == nullptr && requested == lost) {
-        this->pending_ = lost;
+        this->BeginPreparation_(lost, now_ms);
         this->pending_->Prepare(now_ms);
       }
     }
 
-    if (this->pending_ != nullptr && this->pending_->ReadyToShow()) {
-      Dashboard *ready = this->pending_;
-      this->pending_ = nullptr;
-      this->HideVisible_(now_ms);
-      this->visible_ = ready;
-      this->capture_visible_.store(ready, std::memory_order_release);
-      this->visible_->OnShow(now_ms);
+    if (this->pending_ != nullptr) {
+      const auto state = this->pending_->GetPreparationState();
+      if (state == Dashboard::PreparationState::kReady) {
+        Dashboard *ready = this->pending_;
+        this->pending_ = nullptr;
+        this->HideVisible_(now_ms);
+        this->visible_ = ready;
+        this->capture_visible_.store(ready, std::memory_order_release);
+        this->visible_->OnShow(now_ms);
+      } else if (state == Dashboard::PreparationState::kUnavailable ||
+                 now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs) {
+        this->HideVisible_(now_ms);
+        this->pending_waiting_ = true;
+      }
     }
 
     this->framebuffer_->Clear();
@@ -808,13 +844,15 @@ bool ContentController::RenderContent(
         Dashboard *lost = this->visible_;
         this->HideVisible_(now_ms);
         if (this->pending_ == nullptr && requested == lost) {
-          this->pending_ = lost;
+          this->BeginPreparation_(lost, now_ms);
           this->pending_->Prepare(now_ms);
         }
-        this->DrawLoading_(now_ms);
       }
-    } else if (this->pending_ != nullptr) {
+    }
+    if (this->visible_ == nullptr && this->pending_ != nullptr) {
       this->DrawLoading_(now_ms);
+      if (this->pending_waiting_)
+        this->DrawWaitingLabel_(now_ms);
     }
   } else if (!base_visible) {
     this->framebuffer_->Clear();

@@ -85,8 +85,10 @@ class ContentController : public display::Display,
   Dashboard *find_(const std::string &id) const;
   void SetVisibleServices_(bool enabled, uint32_t now_ms);
   void HideVisible_(uint32_t now_ms);
+  void BeginPreparation_(Dashboard *dashboard, uint32_t now_ms);
   void CancelPending_(uint32_t now_ms);
   void DrawLoading_(uint32_t now_ms);
+  void DrawWaitingLabel_(uint32_t now_ms);
   void DrawBootWordmark(uint32_t elapsed_ms);
   static int cos_deg_(int degrees);
   bool CaptureReactionBackground_();
@@ -103,6 +105,8 @@ class ContentController : public display::Display,
   std::atomic<Dashboard *> capture_visible_{nullptr};
   Dashboard *visible_{nullptr};
   Dashboard *pending_{nullptr};
+  uint32_t pending_started_ms_{0};
+  bool pending_waiting_{false};
   bool visible_services_enabled_{false};
   TimingView timing_view_;
   font::Font *timing_banner_font_{nullptr};

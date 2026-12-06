@@ -85,7 +85,7 @@ Available dashboards are:
 - shadow clock
 - DDP
 
-Weather needs configured location and network access; equalizer views use the panel microphone. If a previously saved dashboard is unavailable, the display starts on the analog clock. Notifications, reactions, and sound are exposed through the native API.
+Weather needs configured location and network access; equalizer views use the panel microphone. If a saved dashboard is no longer in the catalog, the display starts on the analog clock. When a requested dashboard needs data, the previous dashboard can stay on screen for about 3 seconds. If the source reports that it is unavailable or the wait reaches that limit, the display shows `WAITING FOR` and the requested dashboard ID. It keeps trying and switches automatically when the dashboard is ready. Selecting a dashboard that does not use the microphone turns it off immediately, even if the previous equalizer is still on screen. Notifications, reactions, and sound are exposed through the native API.
 
 Timer and stopwatch start as a banner over the selected dashboard. Timing Pause, Resume, Stop, Minimize, and Show buttons/actions control the active session. Minimize selects the banner; Show selects the full-screen view. Notifications and reactions temporarily replace the banner. Timer completion opens full-screen and sounds the alarm. Full-screen timing suspends DDP reception and now-playing artwork fetching; the banner does not. `Timing Visible` is on for full-screen timing, not banner mode, independent of panel power or covering notifications.
 
@@ -135,7 +135,7 @@ The configured serial logger uses 115200 baud. The USB-C connector itself does n
 - **Configuration/build fails:** follow the clean-environment and production-build steps in [CONTRIBUTING.md](../CONTRIBUTING.md).
 - **No Wi-Fi connection:** join `Pixoo64 Setup` with your configured fallback password and submit new station credentials through the captive portal.
 - **Resets under load:** use a suitable USB-C power supply and check the panel power connections. The production configuration limits Wi-Fi transmit power because full power caused brownouts on the documented mainboard.
-- **Weather is unavailable:** check location, Wi-Fi, and the external weather service; the weather dashboard fetches only when it is visible and its data is stale.
+- **Weather is unavailable:** check location, Wi-Fi, and the external weather service. The weather dashboard requests fresh data while preparing or visible.
 - **Solar Brightness does not change:** verify SNTP time has synchronized and Latitude and Longitude are valid. This is a solar schedule, not a response to room lighting.
 - **Now-playing shows unconfigured:** invoke `now_playing_configure` with a valid `media_player.*` entity and the Home Assistant HTTP base URL to use for relative artwork references.
 - **Metadata appears without cover artwork:** check the resolved artwork URL from the display's network. It must return HTTP 200 without a redirect. For HTTPS, the certificate must match the URL hostname and the server must supply a chain trusted by the firmware's bundled public certificate authorities. Self-signed certificates and private certificate authorities are not trusted by the production build. The response must satisfy the [artwork format and resource limits](#wi-fi-home-assistant-and-api-credentials). Progressive JPEG can fail the decode-memory or work limits even when its encoded body is small; re-encode or resize the image if necessary.

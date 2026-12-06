@@ -18,7 +18,7 @@ class NowPlayingDashboard final : public Dashboard {
   bool available() const override { return source_ != nullptr && font_ != nullptr; }
   void Prepare(uint32_t now_ms) override;
   void CancelPreparation(uint32_t now_ms) override;
-  bool ReadyToShow() const override;
+  PreparationState GetPreparationState() const override;
   void OnShow(uint32_t now_ms) override;
   void OnHide(uint32_t now_ms) override;
   void SetVisibleServices(bool enabled, uint32_t now_ms) override;

@@ -30,7 +30,13 @@ class Dashboard {
   virtual void Render(display::Display &display) const = 0;
   virtual void Prepare(uint32_t now_ms) { (void) now_ms; }
   virtual void CancelPreparation(uint32_t now_ms) { (void) now_ms; }
-  virtual bool ReadyToShow() const { return this->available(); }
+  // Unavailable indicates a known blocker, not just data still in flight.
+  enum class PreparationState { kPreparing, kReady, kUnavailable };
+  virtual PreparationState GetPreparationState() const {
+    return this->available() ? PreparationState::kReady
+                             : PreparationState::kUnavailable;
+  }
+  bool ReadyToShow() const { return this->GetPreparationState() == PreparationState::kReady; }
   virtual bool HasPresentation() const { return this->available(); }
   // Called on the visible dashboard each render tick, before Render(). Lets a
   // dashboard signal demand for data (e.g. request a weather refresh) and

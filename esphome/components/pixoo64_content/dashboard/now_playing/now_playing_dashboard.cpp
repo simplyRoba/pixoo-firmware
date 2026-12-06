@@ -96,11 +96,21 @@ void NowPlayingDashboard::CancelPreparation(uint32_t now_ms) {
   this->SetArtworkEligible_(false, now_ms);
 }
 
-bool NowPlayingDashboard::ReadyToShow() const {
+Dashboard::PreparationState NowPlayingDashboard::GetPreparationState() const {
   if (!this->available())
-    return false;
+    return PreparationState::kUnavailable;
   const auto snapshot = this->source_->ReadSnapshot();
-  return NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled);
+  if (NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled))
+    return PreparationState::kReady;
+  using pixoo::now_playing::NowPlayingSourceState;
+  switch (snapshot.data.source_state) {
+    case NowPlayingSourceState::kOffline:
+    case NowPlayingSourceState::kStale:
+    case NowPlayingSourceState::kNoEntityData:
+      return PreparationState::kUnavailable;
+    default:
+      return PreparationState::kPreparing;
+  }
 }
 
 void NowPlayingDashboard::OnShow(uint32_t) {

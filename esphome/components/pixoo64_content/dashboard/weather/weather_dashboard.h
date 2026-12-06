@@ -41,8 +41,11 @@ class WeatherDashboard : public Dashboard {
     this->weather_.RequestRefresh();
   }
 
-  bool ReadyToShow() const override {
-    return this->available() && this->weather_.available();
+  PreparationState GetPreparationState() const override {
+    if (!this->available() || !this->weather_.has_source())
+      return PreparationState::kUnavailable;
+    return this->weather_.available() ? PreparationState::kReady
+                                      : PreparationState::kPreparing;
   }
 
   bool HasPresentation() const override { return this->ReadyToShow(); }

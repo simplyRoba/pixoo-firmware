@@ -51,6 +51,8 @@ class WeatherModel {
     this->time_snapshot_.Publish(now);
   }
 
+  bool has_source() const { return this->source_ != nullptr; }
+
   bool available() const {
     return this->source_ != nullptr && this->source_->ReadSnapshot().available;
   }

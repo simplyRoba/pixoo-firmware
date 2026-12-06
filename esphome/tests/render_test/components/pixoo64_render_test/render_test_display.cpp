@@ -2303,8 +2303,13 @@ void RenderTestDisplay::setup() {
       };
       pixoo::TimingSnapshot timing{pixoo::TimingKind::kTimer,
           pixoo::TimingPhase::kRunning, 1000, 1000, true};
+      using PreparationState = pixoo64::dashboard::Dashboard::PreparationState;
+      StaticNowPlayingSource::SetCurrentRenderTime(17800);  // Disconnected.
+      now_playing_lifecycle_valid &=
+          dashboard.GetPreparationState() == PreparationState::kUnavailable;
       StaticNowPlayingSource::SetCurrentRenderTime(14500);  // Waiting for metadata.
-      now_playing_lifecycle_valid &= !dashboard.ReadyToShow() && render(1, timing) &&
+      now_playing_lifecycle_valid &=
+          dashboard.GetPreparationState() == PreparationState::kPreparing && render(1, timing) &&
           source.eligible_true_count() == shows + 1;
       timing.minimized = false;
       now_playing_lifecycle_valid &= render(2, timing) &&
@@ -2362,8 +2367,14 @@ void RenderTestDisplay::setup() {
       bool available() const override { return true; }
       void Prepare(uint32_t) override { ++prepare_count; }
       void CancelPreparation(uint32_t) override { ++cancel_count; }
-      bool ReadyToShow() const override { return ready; }
+      PreparationState GetPreparationState() const override {
+        if (unavailable)
+          return PreparationState::kUnavailable;
+        return ready ? PreparationState::kReady : PreparationState::kPreparing;
+      }
       bool HasPresentation() const override { return has_presentation; }
+      bool requires_microphone() const override { return uses_microphone; }
+      void SetVisibleServices(bool enabled, uint32_t) override { services = enabled; }
       void OnShow(uint32_t) override { ++show_count; }
       void OnHide(uint32_t) override { ++hide_count; }
       void Tick(uint32_t) override {
@@ -2378,6 +2389,9 @@ void RenderTestDisplay::setup() {
       bool ready{true};
       bool has_presentation{true};
       bool invalidate_on_tick{false};
+      bool unavailable{false};
+      bool uses_microphone{false};
+      bool services{false};
       int prepare_count{0};
       int cancel_count{0};
       int show_count{0};
@@ -2493,10 +2507,126 @@ void RenderTestDisplay::setup() {
         pending_replacement.prepare_count ==
             replacement_prepare_before_reaction + 1 &&
         outgoing.hide_count == outgoing_hide_before_reaction;
-    this->content_controller_->HideBaseContent(2064);
+    const auto frozen_reaction = [&](uint32_t now_ms) {
+      return this->content_controller_->RenderContent(now_ms, pending_replacement.id(), {},
+          &reaction_overlay, 250, true, true, false, true, &reaction_frame) &&
+          reaction_frame.valid();
+    };
+    if (frozen_reaction(2064)) {
+      const std::vector<uint8_t> frozen_pixels(reaction_frame.data,
+                                               reaction_frame.data + reaction_frame.size);
+      preparation_valid &= frozen_reaction(5063) &&
+          std::equal(frozen_pixels.begin(), frozen_pixels.end(), reaction_frame.data) &&
+          outgoing.hide_count == outgoing_hide_before_reaction;
+    } else {
+      preparation_valid = false;
+    }
+    preparation_valid &= render_preparation(5064, pending_replacement.id().c_str()) &&
+                         outgoing.hide_count == outgoing_hide_before_reaction + 1;
+    this->content_controller_->HideBaseContent(5065);
     if (!preparation_valid) {
       std::printf("render test: FAILED generic dashboard preparation\n");
       ++failures;
+    }
+
+    // Exercise the real application and renderer across a millis wrap.
+    {
+      struct HandoffPanel final : pixoo::PanelPort {
+        void SetPower(bool) override {}
+        bool Initialize() override { return true; }
+        void SetBrightness(float) override {}
+        bool Present(pixoo::FrameView frame, bool) override {
+          pixels.assign(frame.data, frame.data + frame.size);
+          return true;
+        }
+        std::vector<uint8_t> pixels;
+      } panel;
+      struct HandoffMicrophone final : pixoo::MicrophonePort {
+        void SetEnabled(bool enabled) override { calls.push_back(enabled); }
+        std::vector<bool> calls;
+      } microphone;
+      outgoing.uses_microphone = true;
+      waiting.set_frame_interval_ms(1);
+      pixoo::FirmwareApp app(panel, *this->content_controller_, nullptr,
+                             &microphone, nullptr, pixoo::FirmwareAppConfig{0, 0, 0});
+      constexpr uint32_t start = UINT32_MAX - 1000;
+      bool handoff_valid = app.Start(start - 2, {true, 1.0f}, outgoing.id());
+      app.Tick(start - 2);
+      app.Tick(start - 1);
+      const auto outgoing_pixels = panel.pixels;
+      const int outgoing_hides = outgoing.hide_count;
+      const int waiting_cancels = waiting.cancel_count;
+      const int waiting_shows = waiting.show_count;
+      handoff_valid &= outgoing.services && outgoing_pixels.size() == this->framebuffer_.size() &&
+                       microphone.calls == std::vector<bool>{true};
+      app.SelectDashboard(waiting.id());
+      app.Tick(start);
+      app.Tick(start + 2999u);
+      handoff_valid &= microphone.calls == std::vector<bool>{true, false} &&
+                       outgoing.services && outgoing.hide_count == outgoing_hides &&
+                       panel.pixels == outgoing_pixels && waiting.show_count == waiting_shows;
+      app.Tick(start + 3000u);
+      const size_t label_start = 45 * pixoo::kWidth * 3;
+      const size_t id_start = 54 * pixoo::kWidth * 3;
+      const auto has_waiting_label = [&]() {
+        return panel.pixels.size() == this->framebuffer_.size() &&
+            std::any_of(panel.pixels.begin() + label_start, panel.pixels.begin() + id_start,
+                        [](uint8_t value) { return value != 0; }) &&
+            std::any_of(panel.pixels.begin() + id_start, panel.pixels.end(),
+                        [](uint8_t value) { return value != 0; });
+      };
+      const auto waiting_pixels = panel.pixels;
+      const int prepare_at_deadline = waiting.prepare_count;
+      handoff_valid &= !outgoing.services && outgoing.hide_count == outgoing_hides + 1 &&
+                       !waiting.services && waiting.cancel_count == waiting_cancels &&
+                       panel.pixels != outgoing_pixels && has_waiting_label();
+      app.Tick(start + 4500u);
+      handoff_valid &= outgoing.hide_count == outgoing_hides + 1 &&
+                       waiting.prepare_count == prepare_at_deadline + 1 &&
+                       waiting.cancel_count == waiting_cancels && has_waiting_label();
+      waiting.ready = true;
+      app.Tick(start + 4501u);
+      this->framebuffer_ = panel.pixels;
+      handoff_valid &= is_solid(waiting.color) && waiting.services &&
+                       waiting.show_count == waiting_shows + 1 &&
+                       microphone.calls == std::vector<bool>{true, false};
+
+      // A reported blocker exits immediately; the visible label names the new request.
+      pending_replacement.unavailable = true;
+      app.SelectDashboard(pending_replacement.id());
+      app.Tick(start + 4502u);
+      handoff_valid &= !waiting.services && !pending_replacement.services && has_waiting_label() &&
+                       std::memcmp(panel.pixels.data() + id_start, waiting_pixels.data() + id_start,
+                                   waiting_pixels.size() - id_start) != 0;
+      pending_replacement.unavailable = false;
+      this->content_controller_->HideBaseContent(start + 4503u);
+
+      // Full-screen timing cancels preparation rather than aging the old attempt.
+      waiting.ready = false;
+      handoff_valid &= render_preparation(5000, outgoing.id().c_str()) &&
+                       render_preparation(5001, waiting.id().c_str()) &&
+                       is_solid(outgoing.color);
+      const int cover_cancels = waiting.cancel_count;
+      const int cover_hides = outgoing.hide_count;
+      pixoo::TimingSnapshot cover{pixoo::TimingKind::kStopwatch,
+                                  pixoo::TimingPhase::kRunning, 1000, 0};
+      pixoo::FrameView frame;
+      handoff_valid &= this->content_controller_->RenderContent(5010, waiting.id(), cover,
+          nullptr, 0, true, false, true, false, &frame);
+      handoff_valid &= waiting.cancel_count == cover_cancels + 1 && !outgoing.services &&
+                       outgoing.hide_count == cover_hides;
+      handoff_valid &= render_preparation(9000, waiting.id().c_str()) &&
+                       is_solid(outgoing.color) && outgoing.services &&
+                       outgoing.hide_count == cover_hides;
+      handoff_valid &= render_preparation(12000, waiting.id().c_str()) &&
+                       outgoing.hide_count == cover_hides + 1;
+      this->content_controller_->HideBaseContent(12001);
+      if (!handoff_valid) {
+        std::printf("render test: FAILED bounded dashboard handoff and recovery\n");
+        ++failures;
+      } else {
+        std::printf("render test: ok bounded dashboard handoff and recovery\n");
+      }
     }
 
     outgoing.ready = true;
@@ -2577,7 +2707,9 @@ void RenderTestDisplay::setup() {
         uint32_t last_tick{0};
         bool ready{true};
         bool available() const override { return true; }
-        bool ReadyToShow() const override { return ready; }
+        PreparationState GetPreparationState() const override {
+          return ready ? PreparationState::kReady : PreparationState::kPreparing;
+        }
         void Prepare(uint32_t) override { ++prepares; }
         void CancelPreparation(uint32_t) override { ++cancels; }
         void Tick(uint32_t now) override { ++ticks; last_tick = now; }
