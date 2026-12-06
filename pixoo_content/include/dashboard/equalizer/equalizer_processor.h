@@ -22,11 +22,10 @@ class EqualizerLevelsSink {
 // heavy work); Poll runs the FFT and maps magnitudes to display levels on the
 // main loop.
 //
-// Capture is continuous: the mic callback fills consecutive windows into a small
-// ring and never idles, so there is no dead time between the fixed-cadence
-// Polls. Each Poll analyzes every window captured since the previous Poll and
-// averages their spectra, so all audio contributes and the per-band magnitude
-// feeding the mapping is steadier than a single short snapshot.
+// The mic callback fills consecutive windows in a bounded ring. Poll averages
+// the spectra of up to three queued windows without letting the callback reuse
+// their slots during analysis. A full ring drops incoming samples rather than
+// blocking the callback or modifying queued windows.
 //
 // Level mapping is per band and derived from the recent distribution of each
 // band's loudness over a rolling window of about 12 seconds. Each band maps its
@@ -48,23 +47,27 @@ class EqualizerProcessor {
   explicit EqualizerProcessor(CaptureStorage *external);
   bool ready() const { return this->history_ != nullptr && this->capture_ != nullptr; }
 
-  // Call before the producer starts; borrowed storage must outlive its use.
-  // Null disables capture.
+  // Call only with producer and consumer stopped. Borrowed storage must outlive
+  // its use. Null disables capture and resets the queue.
   void SetCaptureStorage(CaptureStorage *external);
 
-  // Copies `count` 32-bit I2S sample words into the window (24-bit sample in the
-  // high bits). Ignored while a completed window awaits Poll.
+  // Copies `count` 32-bit I2S sample words into windows (24-bit sample in the
+  // high bits). If the ring is full, drops the rest of the input batch.
   void AddSamples(const int32_t *samples, size_t count);
 
   // Decodes complete 32-bit I2S sample words from bytes into aligned local
   // values before filling the window. Trailing incomplete bytes are ignored.
   void AddSampleBytes(const uint8_t *bytes, size_t byte_count);
 
-  // If a window is ready, analyzes it, writes kBands levels in [0, 1] to
-  // out_levels, and returns true; otherwise returns false.
+  // Analyzes queued complete windows, writes kBands levels in [0, 1] to
+  // out_levels, and returns true. Returns false if no window is ready.
   bool Poll(float out_levels[kBands]);
 
  private:
+  friend struct EqualizerProcessorTestAccess;
+  using WindowAnalyzer = SpectrumBands (*)(const float *, void *);
+  bool Poll_(float out_levels[kBands], WindowAnalyzer analyze, void *context);
+
   // Rolling window of recent per-band magnitudes for the percentile mapping.
   // One reading is added per Poll (~33 ms), so kHistory readings span about 12
   // seconds -- long enough that a brief transient is a negligible fraction and
@@ -81,18 +84,16 @@ class EqualizerProcessor {
 
   void seed_defaults_();
 
-  // Ring of analysis windows. The mic callback (producer) fills the window at
-  // write_ % kRing, and on completion publishes it by advancing written_; it
-  // never blocks or idles. Poll (consumer) analyzes every window from read_ up
-  // to the published written_ count, so no captured audio is dropped and no
-  // fixed gap sits between Polls. If the producer laps the consumer (Poll fell
-  // behind by more than the ring), the consumer skips to the most recent whole
-  // ring, keeping the newest audio. One producer, one consumer.
+  // One producer publishes completed slots via written_; one consumer returns
+  // slots via read_ after the entire analysis batch. Each cursor has one writer.
+  // Power-of-two capacity keeps modulo slot indexing valid across counter wrap.
+  static_assert(kRing > 0 && (kRing & (kRing - 1)) == 0);
+  static constexpr uint32_t kMaxWindowsPerPoll = 3;
   std::unique_ptr<CaptureStorage> owned_capture_;
   CaptureStorage *capture_ = nullptr;
-  int fill_ = 0;                       // producer-only: samples in current window
-  std::atomic<uint32_t> written_{0};   // published completed-window count
-  uint32_t read_ = 0;                  // consumer-only: consumed-window count
+  size_t fill_ = 0;                   // producer-only: samples in current slot
+  std::atomic<uint32_t> written_{0};  // completions published by producer
+  std::atomic<uint32_t> read_{0};     // slots released by consumer
 
   bool seeded_ = false;
   // Rolling history of per-band magnitudes and the mapping derived from it each

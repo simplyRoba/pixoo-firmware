@@ -246,7 +246,7 @@ The receiver accepts DDP v1 ordinary writes to destination 1, RGB24 type `0x0B` 
 
 The standalone model owns two 12,288-byte receiver buffers. Three additional slots pass published images to the render worker, which reads one immutable slot while the main task copies into a free slot. All five buffers are retained in PSRAM after first entry, with no internal-RAM fallback. Allocation failure leaves black content, a warning, and no listener. Operator behavior and network exposure are documented in the [manual](manual.md#controls-and-features).
 
-The microphone adapter captures I2S samples into retained windows. Completed windows pass through the framework-independent spectrum and equalizer processors, then normalized levels are sent to every configured equalizer face. Rendering never waits for a new audio window.
+The microphone callback fills four retained sample-window slots in PSRAM, one slot at a time. The main loop analyzes up to three completed windows per poll and returns their slots only after analysis. If no slot is free when starting a window, the callback drops the rest of that input batch without waiting or overwriting queued samples. The equalizer processor averages the selected spectra and returns normalized levels for the adapter to publish. Rendering never waits for a new audio window.
 
 ## 6. Panel boundary
 

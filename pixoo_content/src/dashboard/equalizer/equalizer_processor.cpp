@@ -35,7 +35,7 @@ void EqualizerProcessor::SetCaptureStorage(CaptureStorage *external) {
   this->capture_ = external;
   this->fill_ = 0;
   this->written_.store(0, std::memory_order_relaxed);
-  this->read_ = 0;
+  this->read_.store(0, std::memory_order_relaxed);
 }
 
 void EqualizerProcessor::AddSamples(const int32_t *samples, size_t count) {
@@ -46,17 +46,25 @@ void EqualizerProcessor::AddSamples(const int32_t *samples, size_t count) {
 void EqualizerProcessor::AddSampleBytes(const uint8_t *bytes, size_t byte_count) {
   if (!this->ready()) return;
   const size_t sample_count = byte_count / sizeof(int32_t);
-  for (size_t i = 0; i < sample_count; i++) {
-    int32_t sample;
-    std::memcpy(&sample, bytes + i * sizeof(sample), sizeof(sample));
-    // The in-progress window is the slot after the last published one.
-    const uint32_t slot = this->written_.load(std::memory_order_relaxed) % kRing;
-    this->capture_->windows[slot][this->fill_++] = static_cast<float>(sample >> 8);
+  uint32_t written = this->written_.load(std::memory_order_relaxed);
+  for (size_t i = 0; i < sample_count;) {
+    // Claim a free slot before the first write. A partial window already belongs
+    // to the producer; the consumer cannot see it until it is published.
+    if (this->fill_ == 0 &&
+        written - this->read_.load(std::memory_order_acquire) == kRing)
+      return;
+
+    float *window = this->capture_->windows[written % kRing];
+    const size_t count = std::min(sample_count - i, kFftSize - this->fill_);
+    for (size_t n = 0; n < count; ++n, ++i) {
+      int32_t sample;
+      std::memcpy(&sample, bytes + i * sizeof(sample), sizeof(sample));
+      window[this->fill_ + n] = static_cast<float>(sample >> 8);
+    }
+    this->fill_ += count;
     if (this->fill_ == kFftSize) {
-      // Publish the completed window and start the next slot; filling never
-      // stops, so capture is continuous across callbacks.
       this->fill_ = 0;
-      this->written_.fetch_add(1, std::memory_order_release);
+      this->written_.store(++written, std::memory_order_release);
     }
   }
 }
@@ -90,33 +98,28 @@ float Percentile(const float *values, int n, float pct, float *scratch) {
 }  // namespace
 
 bool EqualizerProcessor::Poll(float out_levels[kBands]) {
+  return this->Poll_(out_levels,
+                     [](const float *samples, void *) { return AnalyzeWindow(samples); },
+                     nullptr);
+}
+
+bool EqualizerProcessor::Poll_(float out_levels[kBands], WindowAnalyzer analyze,
+                               void *context) {
   if (!this->ready()) return false;
+  const uint32_t first = this->read_.load(std::memory_order_relaxed);
   const uint32_t written = this->written_.load(std::memory_order_acquire);
-  if (written == this->read_)
-    return false;  // no complete window since the last Poll
+  const uint32_t count = std::min(written - first, kMaxWindowsPerPoll);
+  if (count == 0) return false;
 
-  // Consume every window published since the last Poll. If the producer lapped
-  // the ring (Poll fell far behind), skip to the most recent kRing-1 windows so
-  // the newest audio wins and the slot the producer is currently filling
-  // (written % kRing) is never read.
-  uint32_t first = this->read_;
-  if (written - first > static_cast<uint32_t>(kRing - 1))
-    first = written - (kRing - 1);
-
+  // Pin this snapshot until the final analyzer returns. The producer may use
+  // other free slots, but cannot reclaim any of these until the release store.
   SpectrumBands sb{};
-  int count = 0;
-  for (uint32_t w = first; w < written; w++) {
-    const SpectrumBands one = AnalyzeWindow(this->capture_->windows[w % kRing]);
+  for (uint32_t i = 0; i < count; ++i) {
+    const SpectrumBands one = analyze(this->capture_->windows[(first + i) % kRing], context);
     for (int b = 0; b < kBands; b++) sb.magnitude[b] += one.magnitude[b];
-    count++;
   }
-  // Discard if the producer reached the oldest slot just read (it reuses that
-  // slot at window first + kRing).
-  if (this->written_.load(std::memory_order_acquire) - first >=
-      static_cast<uint32_t>(kRing))
-    return false;
+  this->read_.store(first + count, std::memory_order_release);
   for (int b = 0; b < kBands; b++) sb.magnitude[b] /= count;
-  this->read_ = written;
 
   if (!this->seeded_) this->seed_defaults_();
 

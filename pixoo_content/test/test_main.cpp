@@ -965,8 +965,7 @@ static void test_processor_borrowed_capture_and_unavailable() {
   TEST_ASSERT_TRUE(proc.Poll(actual));
 }
 
-// Capture is continuous: several windows completed between Polls are all
-// consumed and their spectra averaged, so no audio is dropped while Poll waits.
+// When capture keeps up with Poll, all queued spectra contribute to the average.
 static void test_processor_averages_windows_between_polls() {
   auto fill_words = [](int32_t out[kFftSize], float bin) {
     for (int n = 0; n < kFftSize; n++) {
@@ -1005,6 +1004,71 @@ static void test_processor_averages_windows_between_polls() {
   TEST_ASSERT_FALSE(both.Poll(mixed));  // both windows consumed, none dropped
   TEST_ASSERT_TRUE(mixed[lo_band] > 0.0f);
   TEST_ASSERT_TRUE(mixed[hi_band] > 0.0f);
+}
+
+namespace pixoo {
+struct EqualizerProcessorTestAccess {
+  static bool Poll(EqualizerProcessor &processor, float levels[kBands],
+                   EqualizerProcessor::WindowAnalyzer analyze, void *context) {
+    return processor.Poll_(levels, analyze, context);
+  }
+};
+}  // namespace pixoo
+
+static void test_processor_delayed_reader_keeps_windows_immutable() {
+  EqualizerProcessor::CaptureStorage storage{};
+  EqualizerProcessor proc(&storage), reference;
+  int32_t first[kFftSize];
+  int32_t burst[3 * kFftSize]{};
+  int32_t silence[kFftSize]{};
+  for (int n = 0; n < kFftSize; ++n) {
+    first[n] = static_cast<int32_t>(15000.0f * 256.0f * std::sin(2.0 * M_PI * 4 * n / kFftSize));
+    burst[n] = burst[kFftSize + n] = static_cast<int32_t>(
+        4000.0f * 256.0f * std::sin(2.0 * M_PI * 90 * n / kFftSize));
+  }
+  for (int i = 0; i < 2; ++i) {
+    proc.AddSamples(first, kFftSize);
+    reference.AddSamples(first, kFftSize);
+  }
+  struct Delay {
+    EqualizerProcessor &proc;
+    const int32_t *first;
+    const int32_t *burst;
+    const int32_t *silence;
+    int calls = 0;
+  } delay{proc, first, burst, silence};
+  auto analyze = [](const float *window, void *context) -> SpectrumBands {
+    auto &d = *static_cast<Delay *>(context);
+    // Interleave capture with analysis without depending on thread scheduling.
+    // Two new windows fit; the third and the following partial batch must drop.
+    if (d.calls++ == 0)
+      d.proc.AddSamples(d.burst, 3 * kFftSize);
+    else
+      d.proc.AddSamples(d.silence, kFftSize / 2);
+    for (int n = 0; n < kFftSize; ++n)
+      TEST_ASSERT_EQUAL_FLOAT(static_cast<float>(d.first[n] >> 8), window[n]);
+    return AnalyzeWindow(window);
+  };
+  float actual[kBands], expected[kBands];
+  TEST_ASSERT_TRUE(EqualizerProcessorTestAccess::Poll(proc, actual, analyze, &delay));
+  TEST_ASSERT_EQUAL_INT(2, delay.calls);
+  TEST_ASSERT_TRUE(reference.Poll(expected));
+  for (int b = 0; b < kBands; ++b)
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, expected[b], actual[b]);
+
+  // Once Poll releases its slots, capture resumes from the next batch without
+  // a partial dropped window. The fourth queued window waits for the next Poll.
+  proc.AddSamples(silence, kFftSize);
+  proc.AddSamples(silence, kFftSize);
+  reference.AddSamples(burst, 2 * kFftSize);
+  reference.AddSamples(silence, kFftSize);
+  TEST_ASSERT_TRUE(proc.Poll(actual));
+  TEST_ASSERT_TRUE(reference.Poll(expected));
+  for (int b = 0; b < kBands; ++b)
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, expected[b], actual[b]);
+  TEST_ASSERT_TRUE(proc.Poll(actual));
+  for (int b = 0; b < kBands; ++b) TEST_ASSERT_EQUAL_FLOAT(0.0f, actual[b]);
+  TEST_ASSERT_FALSE(proc.Poll(actual));
 }
 
 // Byte input may start at any address. It decodes the same complete words as
@@ -3156,6 +3220,7 @@ int main(int, char**) {
   RUN_TEST(test_processor_windows_and_polls);
   RUN_TEST(test_processor_borrowed_capture_and_unavailable);
   RUN_TEST(test_processor_averages_windows_between_polls);
+  RUN_TEST(test_processor_delayed_reader_keeps_windows_immutable);
   RUN_TEST(test_processor_accepts_misaligned_sample_bytes);
   RUN_TEST(test_processor_noise_gate);
   RUN_TEST(test_processor_transient_does_not_move_scale);
