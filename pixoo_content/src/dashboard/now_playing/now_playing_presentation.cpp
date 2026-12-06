@@ -322,8 +322,26 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
                                     NowPlayingPresentationArtwork &artwork) {
   this->snapshot_ = snapshot;
   const uint64_t desired_key = VisualKey_(this->snapshot_);
+  const bool transitioning = this->transition_kind_ != TransitionKind::kNone;
+  const auto &retained = transitioning ? this->transition_from_data_ : this->displayed_;
   if (!this->initialized_) {
     this->InitializeVisual_(desired_key, artwork);
+  } else if (snapshot.source_state == NowPlayingSourceState::kStale &&
+             snapshot.has_artwork_identity &&
+             (snapshot.artwork_pending_at_stale ||
+              snapshot.artwork_availability == ArtworkAvailability::kPending) &&
+             ShowsMetadata(retained)) {
+    // Restore the coherent front before freezing it. A completion during the
+    // outage can change artwork availability, but not the retained track.
+    if (transitioning)
+      this->CancelTransition_();
+    if (this->displayed_.source_state == NowPlayingSourceState::kReady) {
+      const auto progress = EstimateProgress(this->displayed_, snapshot.publication_time_ms);
+      if (progress.visible)
+        this->displayed_.position_ms = progress.position_ms;
+      this->displayed_.publication_time_ms = snapshot.publication_time_ms;
+      this->displayed_.source_state = NowPlayingSourceState::kStale;
+    }
   } else {
     // Never finish a staged presentation against a newer source sample. A
     // pending replacement deliberately restores the retained presentation;
@@ -342,8 +360,11 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
           ShowsMetadata(this->displayed_) && this->snapshot_.has_artwork_identity &&
           this->snapshot_.artwork_availability == ArtworkAvailability::kPending;
       if (pending_artwork) {
-        // A pending replacement is not a presentation update: keep the old
-        // metadata and pixels together until a ready or failed result arrives.
+        if (this->snapshot_.source_state == NowPlayingSourceState::kReady &&
+            this->displayed_.source_state == NowPlayingSourceState::kStale) {
+          this->displayed_.publication_time_ms = now_ms;
+          this->displayed_.source_state = NowPlayingSourceState::kReady;
+        }
       } else if (front.visual_key != desired_key) {
         if (this->snapshot_.has_artwork_identity &&
             this->snapshot_.artwork_availability == ArtworkAvailability::kReady) {

@@ -41,6 +41,8 @@ struct NowPlayingData {
   uint64_t media_identity{0};
   bool artwork_known{false};
   bool has_artwork_identity{false};
+  // Valid while stale, even if an artwork completion has since been published.
+  bool artwork_pending_at_stale{false};
   uint64_t artwork_identity{0};
   ArtworkAvailability artwork_availability{ArtworkAvailability::kNone};
   uint32_t artwork_revision{0};

@@ -2,6 +2,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <type_traits>
+#include "metadata_policy.h"
 #include "now_playing_presentation.h"
 
 using namespace pixoo::now_playing;
@@ -84,6 +85,141 @@ static void test_presentation_direct_ready_and_pending() {
   TEST_ASSERT_EQUAL_INT(front, m.FrontIndex());
   TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
   TEST_ASSERT_EQUAL_INT(1, a.copies);
+}
+static void test_presentation_disconnect_with_pending_replacement() {
+  Model m; Artwork a;
+  auto playing = ArtistData(1, "A", "Artist A");
+  playing.has_duration = playing.has_position = true;
+  playing.duration_ms = 60000;
+  playing.position_ms = 10000;
+  playing.publication_time_ms = 1000;
+  m.Update(playing, 1000, a);
+  const int front = m.FrontIndex();
+
+  auto replacement = ArtistData(2, "B", "Artist B");
+  replacement.artwork_availability = ArtworkAvailability::kPending;
+  replacement.has_duration = replacement.has_position = true;
+  replacement.duration_ms = 180000;
+  replacement.position_ms = 40000;
+  replacement.publication_time_ms = 2000;
+  m.Update(replacement, 2000, a);
+  Title(m, "A"); Artist(m, "Artist A"); FrontArtwork(m, front, 1, 1);
+  TEST_ASSERT_EQUAL_UINT32(11000, EstimateProgress(m.Displayed(), 2000).position_ms);
+
+  replacement.source_state = NowPlayingSourceState::kStale;
+  replacement.publication_time_ms = 3000;
+  for (uint32_t tick : {3100u, 3500u, 5000u}) {
+    m.Update(replacement, tick, a);
+    TEST_ASSERT_TRUE(m.Displayed().source_state == NowPlayingSourceState::kStale);
+    IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+    FrontArtwork(m, front, 1, 1);
+    const auto progress = EstimateProgress(m.Displayed(), tick);
+    TEST_ASSERT_TRUE(progress.visible);
+    TEST_ASSERT_EQUAL_UINT32(12000, progress.position_ms);
+    TEST_ASSERT_EQUAL_UINT32(60000, progress.duration_ms);
+  }
+  TEST_ASSERT_EQUAL_UINT8(112, m.Dim());
+  TEST_ASSERT_EQUAL_INT(1, a.copies);
+
+  replacement.source_state = NowPlayingSourceState::kReady;
+  replacement.publication_time_ms = 6000;
+  m.Update(replacement, 6000, a);
+  TEST_ASSERT_TRUE(m.Displayed().source_state == NowPlayingSourceState::kReady);
+  IsKind(m, Kind::kNone); Title(m, "A"); FrontArtwork(m, front, 1, 1);
+  TEST_ASSERT_EQUAL_UINT32(12000, EstimateProgress(m.Displayed(), 6000).position_ms);
+  m.Update(replacement, 6500, a);
+  TEST_ASSERT_EQUAL_UINT32(12500, EstimateProgress(m.Displayed(), 6500).position_ms);
+
+  a.content = 2;
+  replacement.artwork_availability = ArtworkAvailability::kReady;
+  replacement.publication_time_ms = 7000;
+  m.Update(replacement, 7000, a);
+  IsKind(m, Kind::kArtwork); Title(m, "A"); FrontArtwork(m, front, 1, 1);
+  TEST_ASSERT_EQUAL_UINT32(13000, EstimateProgress(m.Displayed(), 7000).position_ms);
+  m.Update(replacement, 7700, a);
+  IsKind(m, Kind::kNone); Title(m, "B"); Artist(m, "Artist B");
+  FrontArtwork(m, 1 - front, 2, 1);
+  TEST_ASSERT_EQUAL_UINT32(40700, EstimateProgress(m.Displayed(), 7700).position_ms);
+  TEST_ASSERT_EQUAL_UINT8(255, m.Dim());
+}
+static void CheckArtworkCompletionWhileStale(bool succeeded, bool old_transition,
+                                             bool observe_stale_pending) {
+  Model m; Artwork a;
+  auto playing = ArtistData(1, "A", "Artist A");
+  playing.has_duration = playing.has_position = true;
+  playing.duration_ms = 60000;
+  playing.position_ms = 10000;
+  playing.publication_time_ms = 1000;
+  m.Update(playing, 1000, a);
+  const int front = m.FrontIndex();
+  if (old_transition) {
+    a.content = 3;
+    auto old_target = ArtistData(3, "C", "Artist C");
+    m.Update(old_target, 1400, a);
+    m.Update(old_target, 1800, a);
+    IsKind(m, Kind::kArtwork); Title(m, "C");
+  }
+  const int copies = a.copies;
+  const int placeholders = a.placeholders;
+
+  NowPlayingMetadataPolicy policy;
+  NowPlayingData replacement;
+  policy.Reset(true, 1, true, 2000, &replacement);
+  policy.OnTitle("B", 1, 2000);
+  policy.OnArtworkIdentity(true, 2, 2000);
+  policy.OnDuration(true, 180, 2000);
+  policy.OnPosition(true, 40, 2000);
+  policy.OnPlaybackState(PlaybackState::kPlaying, 2000);
+  TEST_ASSERT_TRUE(policy.ForcePublish(2000, &replacement));
+  if (!old_transition)
+    m.Update(replacement, 2000, a);
+  TEST_ASSERT_TRUE(policy.SetTransportConnected(false, 3000, &replacement));
+  TEST_ASSERT_TRUE(replacement.artwork_availability == ArtworkAvailability::kPending);
+  const auto stale_position = replacement.position_ms;
+  if (observe_stale_pending) {
+    m.Update(replacement, 3100, a);
+    TEST_ASSERT_TRUE(m.Displayed().source_state == NowPlayingSourceState::kStale);
+  }
+
+  const auto artwork_revision = replacement.artwork_revision;
+  TEST_ASSERT_TRUE(policy.CompleteArtwork(2, artwork_revision, succeeded,
+                                          4000, &replacement));
+  const auto resolved = succeeded ? ArtworkAvailability::kReady : ArtworkAvailability::kFailed;
+  TEST_ASSERT_EQUAL_UINT32(3000, replacement.publication_time_ms);
+  TEST_ASSERT_EQUAL_UINT32(stale_position, replacement.position_ms);
+  TEST_ASSERT_TRUE(replacement.source_state == NowPlayingSourceState::kStale);
+  TEST_ASSERT_TRUE(replacement.artwork_availability == resolved);
+  a.content = 2;
+  for (uint32_t tick : {4100u, 4600u, 7000u}) {
+    m.Update(replacement, tick, a);
+    TEST_ASSERT_TRUE(m.Displayed().source_state == NowPlayingSourceState::kStale);
+    Title(m, "A"); Artist(m, "Artist A"); FrontArtwork(m, front, 1, 1);
+    IsKind(m, Kind::kNone);
+    TEST_ASSERT_EQUAL_UINT8(0, m.Crossfade());
+    TEST_ASSERT_EQUAL_UINT8(255, m.TextOpacity());
+    const auto progress = EstimateProgress(m.Displayed(), tick);
+    TEST_ASSERT_TRUE(progress.visible);
+    TEST_ASSERT_EQUAL_UINT32(12000, progress.position_ms);
+    TEST_ASSERT_EQUAL_UINT32(60000, progress.duration_ms);
+  }
+  TEST_ASSERT_EQUAL_UINT8(112, m.Dim());
+  TEST_ASSERT_EQUAL_INT(copies, a.copies);
+  TEST_ASSERT_EQUAL_INT(placeholders, a.placeholders);
+
+  TEST_ASSERT_FALSE(policy.SetTransportConnected(true, 7100, &replacement));
+  TEST_ASSERT_TRUE(policy.SetTransportConnected(false, 7200, &replacement));
+  TEST_ASSERT_EQUAL_UINT32(3000, replacement.publication_time_ms);
+  TEST_ASSERT_TRUE(replacement.artwork_availability == resolved);
+}
+static void test_presentation_misses_stale_pending_sample() {
+  for (bool succeeded : {false, true}) {
+    CheckArtworkCompletionWhileStale(succeeded, false, false);
+    CheckArtworkCompletionWhileStale(succeeded, true, false);
+  }
+}
+static void test_presentation_completion_after_stale_pending_sample() {
+  for (bool succeeded : {false, true})
+    CheckArtworkCompletionWhileStale(succeeded, false, true);
 }
 static void test_presentation_artwork_midpoint_and_commit() {
   Model m; Artwork a; m.Update(Data(), 0, a);
@@ -339,6 +475,9 @@ static void test_presentation_bounded_value_state() {
 }
 void RunNowPlayingPresentationTests() {
   RUN_TEST(test_presentation_direct_ready_and_pending);
+  RUN_TEST(test_presentation_disconnect_with_pending_replacement);
+  RUN_TEST(test_presentation_misses_stale_pending_sample);
+  RUN_TEST(test_presentation_completion_after_stale_pending_sample);
   RUN_TEST(test_presentation_artwork_midpoint_and_commit);
   RUN_TEST(test_presentation_metadata_only);
   RUN_TEST(test_presentation_revision_and_stable_media);

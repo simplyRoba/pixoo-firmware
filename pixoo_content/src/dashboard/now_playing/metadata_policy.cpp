@@ -49,9 +49,15 @@ bool NowPlayingMetadataPolicy::Reset(bool configured, uint32_t config_revision,
 }
 
 void NowPlayingMetadataPolicy::PublishOfflineOrStale_(uint32_t now_ms) {
+  if (data_.source_state == NowPlayingSourceState::kStale) {
+    ++data_.publication_revision;
+    return;
+  }
   if (has_last_good_) {
     data_ = last_good_;
     data_.source_state = NowPlayingSourceState::kStale;
+    data_.artwork_pending_at_stale =
+        data_.artwork_availability == ArtworkAvailability::kPending;
   } else {
     const uint32_t config = data_.config_revision;
     data_ = {};
@@ -285,6 +291,7 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
   next.position_ms = timeline_has_position ? timeline_position : 0;
   next.playback_state = timeline_playback;
   next.source_state = NowPlayingSourceState::kReady;
+  next.artwork_pending_at_stale = false;
   if (next.has_duration && next.has_position &&
       next.position_ms > next.duration_ms)
     next.position_ms = next.duration_ms;
@@ -325,6 +332,9 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
 }
 
 void NowPlayingMetadataPolicy::ReanchorProgress_(uint32_t now_ms) {
+  // While stale, the publication time marks when freshness was lost.
+  if (data_.source_state == NowPlayingSourceState::kStale)
+    return;
   const ProgressEstimate progress = EstimateProgress(data_, now_ms);
   if (progress.visible)
     data_.position_ms = progress.position_ms;
