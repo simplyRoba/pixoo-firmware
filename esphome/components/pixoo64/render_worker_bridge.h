@@ -50,6 +50,7 @@ enum class WorkerOutputKind : uint8_t {
 struct WorkerOutput {
   WorkerOutputKind kind{WorkerOutputKind::kSoundStop};
   uint32_t sequence{0};
+  uint32_t light_revision{0};
   pixoo::LightState light{};
   pixoo::Sound sound{pixoo::Sound::kChirp};
   bool flag{false};
@@ -60,6 +61,9 @@ static_assert(std::is_trivially_copyable<WorkerOutput>::value,
 struct WorkerState {
   pixoo::TimingSnapshot timing{};
   pixoo::FrameMetricsSnapshot metrics{};
+  pixoo::LightState configured_light{};
+  pixoo::LightState effective_light{};
+  uint32_t light_revision{0};
   uint32_t processed_sequence{0};
   uint32_t metrics_generation{0};
   uint32_t update_completed_sequence{0};

@@ -117,7 +117,10 @@ void FirmwareAppComponent::update() {
   if (!this->started_ || this->stopping_) return;
   this->DrainOutputs_();
   if (this->stopping_) return;
+  const bool worker_stopped = this->worker_->IsStopped();
   this->worker_state_ = this->worker_->State();
+  this->light_sync_.Reconcile(this->worker_state_, worker_stopped,
+                              [this](pixoo::LightState state, bool save) { this->Publish(state, save); });
   const uint32_t now_ms = millis();
   if (!this->worker_state_.panel_fault) this->RefreshSolarElevation_(now_ms, false);
   this->PublishTiming_(now_ms);
@@ -151,7 +154,11 @@ void FirmwareAppComponent::SyncLightFromEntity() {
   if (this->light_publication_guard_.ConsumeIfExpected(state))
     return;
   WorkerCommand command; command.kind = WorkerCommandKind::kLight; command.light = state;
-  if (Submit_(std::move(command), &this->latest_light_sequence_)) pending_light_ = true;
+  uint32_t admitted;
+  if (Submit_(std::move(command), &admitted))
+    this->light_sync_.Accepted(admitted);
+  else
+    this->light_sync_.Rejected(this->last_admitted_sequence_);
 }
 
 void FirmwareAppComponent::SetSolarBrightnessEnabled(bool enabled) {
@@ -458,6 +465,7 @@ bool FirmwareAppComponent::Submit_(WorkerCommand command, uint32_t *sequence) {
     ESP_LOGW(TAG, "render worker command queue full or unavailable");
     return false;
   }
+  last_admitted_sequence_ = admitted;
   if (sequence != nullptr) *sequence = admitted;
   return true;
 }
@@ -506,10 +514,7 @@ void FirmwareAppComponent::DrainOutputs_(bool allow_reboot) {
     if (run_pending_control()) return;
     switch (output.kind) {
       case WorkerOutputKind::kLight:
-        if (!pending_light_ || !WorkerSequenceBefore(output.sequence, latest_light_sequence_)) {
-          pending_light_ = false;
-          Publish(output.light, output.flag);
-        }
+        if (light_sync_.ShouldPublish(output)) Publish(output.light, output.flag);
         break;
       case WorkerOutputKind::kSolarEnabled:
         if (!pending_solar_ || !WorkerSequenceBefore(output.sequence, latest_solar_sequence_)) {

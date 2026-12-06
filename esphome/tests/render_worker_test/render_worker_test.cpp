@@ -11,6 +11,8 @@
 
 #include "esp_heap_caps.h"
 #include "esphome/core/hal.h"
+#include "light_entity_sync.h"
+#include "light_state_publication_guard.h"
 #include "pixoo64.h"
 #include "render_worker.h"
 #include "snapshot_buffer.h"
@@ -122,8 +124,9 @@ class Renderer final : public pixoo::RenderPort {
   pixoo::FrameView frame() { return {pixels, sizeof(pixels)}; }
 };
 
-void start_running(RenderWorker &worker) {
-  assert(worker.Start({}, "default", {}));
+void start_running(RenderWorker &worker, pixoo::LightState light = {},
+                   pixoo::SolarBrightnessConfig solar = {}) {
+  assert(worker.Start(light, "default", solar));
   advance(1100);
   wait_for([] { return probe->present > 0; }); // boot frame
   advance(5100);
@@ -242,6 +245,112 @@ void test_commands_and_backpressure() {
     worker.RequestStop(); poll([&] { return worker.IsStopped(); });
   }
   join_tasks(); assert(p.shutdown == 1 && p.released);
+}
+
+void test_rejected_light_publication_is_reconciled(bool newer_input) {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker, {true, .4f}, {true, 1.0f, .2f});
+    LightEntitySync sync;
+    pixoo::LightStatePublicationGuard guard;
+    pixoo::LightState remote{true, .4f}, saved = remote;
+    uint32_t sequence = 0, last_admitted = 0;
+    unsigned external_calls = 0, repair_calls = 0, output_calls = 0;
+    bool accepted = false;
+    auto perform = [&](pixoo::LightState state, bool save) {
+      remote = state;
+      if (!guard.ConsumeIfExpected(remote)) {
+        ++external_calls;
+        WorkerCommand command;
+        command.kind = WorkerCommandKind::kLight;
+        command.sequence = ++sequence;
+        command.light = remote;
+        accepted = worker.Submit(std::move(command));
+        if (accepted) sync.Accepted(last_admitted = sequence);
+        else sync.Rejected(last_admitted);
+      }
+      // ESPHome's LightCall::perform saves after invoking its publication listener.
+      if (save) saved = remote;
+    };
+    auto publish = [&](pixoo::LightState state, bool save) {
+      guard.Expect(state);
+      perform(state, save);
+    };
+    auto drain_light = [&] {
+      WorkerOutput output;
+      while (worker.ReadOutput(&output)) {
+        if (output.kind != WorkerOutputKind::kLight || !sync.ShouldPublish(output)) continue;
+        ++output_calls;
+        publish(output.light, output.flag);
+      }
+    };
+    auto reconcile = [&] {
+      sync.Reconcile(worker.State(), false, [&](pixoo::LightState state, bool save) {
+        ++repair_calls;
+        publish(state, save);
+      });
+    };
+
+    WorkerCommand elevation;
+    elevation.kind = WorkerCommandKind::kSolarElevation;
+    elevation.value = -6.0f;
+    elevation.sequence = ++sequence;
+    submit(worker, std::move(elevation));
+    processed(worker, sequence);
+    drain_light();
+    assert(remote.brightness == .2f && saved.brightness == .4f);
+
+    block_next(worker, ++sequence);
+    for (unsigned i = 0; i < 31; ++i) {
+      WorkerCommand command;
+      command.kind = WorkerCommandKind::kClearOverlays;
+      command.sequence = ++sequence;
+      submit(worker, std::move(command));
+    }
+    perform({false, .2f}, true);
+    assert(accepted);
+    perform({true, .9f}, true);
+    assert(!accepted && remote.on && saved.on && saved.brightness == .9f);
+    reconcile();
+    assert(repair_calls == 0 && remote.brightness == .9f && saved.brightness == .9f);
+    unblock();
+    processed(worker, last_admitted);
+
+    if (newer_input) {
+      // An accepted publication arriving before repair supersedes the older one.
+      assert(worker.RequestFirmwareUpdate(101));
+      poll([&] { return worker.State().update_completed_sequence == 101; });
+      perform({true, .6f}, true);
+      assert(accepted);
+      reconcile();
+      assert(repair_calls == 0 && remote.on && remote.brightness == .6f && saved.brightness == .6f);
+      worker.ResumeFirmwareUpdate(101);
+      processed(worker, last_admitted);
+    } else {
+      // This automatic publication is already included in the repair snapshot,
+      // but remains queued when the main task takes that snapshot.
+      WorkerCommand levels;
+      levels.kind = WorkerCommandKind::kSolarLevels;
+      levels.value = 1.0f;
+      levels.second_value = .25f;
+      levels.sequence = ++sequence;
+      submit(worker, std::move(levels));
+      processed(worker, sequence);
+    }
+    reconcile();
+    drain_light();
+    assert(output_calls == 1);
+    if (newer_input) {
+      assert(remote.on && remote.brightness == .6f && saved.on && saved.brightness == .6f);
+      assert(!worker.State().solar_enabled && external_calls == 3 && repair_calls == 1);
+    } else {
+      assert(!remote.on && remote.brightness == .25f && !saved.on && saved.brightness == .4f);
+      assert(worker.State().solar_enabled && external_calls == 2 && repair_calls == 2);
+    }
+    worker.RequestStop();
+  }
+  join_tasks();
 }
 
 void test_queued_light_off_cancels_overlay_before_on() {
@@ -548,8 +657,11 @@ void test_start_failure() {
     Renderer renderer; Pixoo64Panel panel;
     {
       RenderWorker worker(panel, renderer, 0);
-      assert(worker.Start({}, "default", {}));
-      assert(worker.State().panel_fault && worker.RequestReboot());
+      assert(worker.Start({true, .35f}, "default", {}));
+      const auto state = worker.State();
+      assert(state.panel_fault && worker.RequestReboot());
+      assert(state.configured_light.on && state.configured_light.brightness == .35f);
+      assert(state.effective_light.on && state.effective_light.brightness == .35f);
       worker.RequestStop();
     }
     join_tasks();
@@ -632,6 +744,8 @@ bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
 int main() {
   test_snapshot_allocation_and_lifetime(); test_metrics_start_with_regular_frames();
   test_queued_light_off_cancels_overlay_before_on(); test_commands_and_backpressure();
+  test_rejected_light_publication_is_reconciled(false);
+  test_rejected_light_publication_is_reconciled(true);
   test_delayed_commands_and_coalescing(); test_system_output_latch();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
   test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();

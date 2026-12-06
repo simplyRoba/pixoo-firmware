@@ -103,6 +103,7 @@ class RenderWorker final : public pixoo::SoundPlayer,
   uint32_t baseline_busy_{0};
   bool metrics_active_{false};
   uint32_t applied_sequence_{0};
+  uint32_t light_revision_{0};
   bool frame_active_{false};
 };
 

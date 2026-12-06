@@ -268,6 +268,7 @@ class FirmwareApp {
 
   Phase phase() const { return this->phase_; }
   const LightState &logical_light() const { return this->logical_light_; }
+  const LightState &configured_light() const { return this->configured_light_; }
   const DashboardSelection &selected_dashboard() const {
     return this->selected_dashboard_;
   }

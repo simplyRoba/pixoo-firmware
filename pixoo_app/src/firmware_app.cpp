@@ -143,7 +143,13 @@ void FirmwareApp::SyncBrightnessBounce_(float brightness) {
 bool FirmwareApp::Start(uint32_t now_ms, LightState initial_light,
                         const std::string &initial_dashboard_id,
                         SolarBrightnessConfig solar_brightness) {
-  if (this->CheckPanelFault(now_ms)) return true;
+  this->configured_light_ = initial_light;
+  this->configured_light_.brightness =
+      ClampBrightness_(this->configured_light_.brightness);
+  if (this->CheckPanelFault(now_ms)) {
+    this->logical_light_ = {false, this->configured_light_.brightness};
+    return true;
+  }
   // A restarted application must not leave an earlier dashboard, boot, or
   // overlay presentation running into its new lifecycle.
   this->renderer_.HideBaseContent(now_ms);
@@ -166,9 +172,6 @@ bool FirmwareApp::Start(uint32_t now_ms, LightState initial_light,
   this->ResetOverlayState_();
   this->ReconcileMicrophone_();
 
-  this->configured_light_ = initial_light;
-  this->configured_light_.brightness =
-      ClampBrightness_(this->configured_light_.brightness);
   this->logical_light_ = this->configured_light_;
   this->solar_brightness_ = solar_brightness;
   this->solar_brightness_.day_brightness =

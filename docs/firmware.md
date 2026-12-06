@@ -71,6 +71,8 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 
 `FirmwareAppComponent` applies worker outputs through the concrete ESPHome adapters and supplies solar elevation from an ESPHome `sun::Sun` calculator. The worker keeps the latest pending dashboard and solar state updates. User light commands share the bounded FIFO with notification, reaction, and timing actions so that an Off command can cancel overlays and stop their sound even if an On command is already queued. The component logs a warning when the worker rejects a command because the queue is full or unavailable. Button edges use a separate bounded queue. OTA and reboot requests are independent of queue capacity.
 
+ESPHome publishes an external light call before saving its remote values. If the worker rejects the command, the component reconciles on a later main-task update, after the call has returned and the worker has accounted for earlier admissions and any newer admitted light call. The component saves the worker's configured power and manual brightness, then publishes a different effective brightness without saving it. The adapter suppresses its own publication callbacks and skips queued light outputs already covered by the worker snapshot. The rejection does not replace or reorder a queued command.
+
 ### 2.3 Ownership and lifetime
 
 - ESPHome code generation owns the concrete components for the lifetime of the device application.
@@ -315,7 +317,7 @@ The architecture keeps most behavior below framework boundaries so each layer ca
 | `pixoo_app` | Native tests for lifecycle and product policy using fake ports. |
 | `pixoo_content` | Native tests for weather, now-playing, DSP, clock, and DDP models. |
 | ESPHome composition | Configuration tests for schemas, references, and expected invalid wiring. |
-| Host integration | Deterministic render snapshots plus now-playing configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures. |
+| Host integration | Deterministic render snapshots; now-playing configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures; light rejection and reconciliation with simulated ESPHome publication and saving. |
 | Hardware adapters | ESP32 target compilation plus behavior on the documented board. |
 
 The commands and snapshot-update procedure are owned by [CONTRIBUTING.md](../CONTRIBUTING.md#required-checks).

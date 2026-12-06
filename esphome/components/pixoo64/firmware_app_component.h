@@ -18,6 +18,7 @@
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
 #include "firmware_app.h"
+#include "light_entity_sync.h"
 #include "light_state_publication_guard.h"
 #include "render_worker.h"
 
@@ -177,12 +178,12 @@ class FirmwareAppComponent final : public PollingComponent,
   uint32_t frame_metrics_window_ms_{0};
   std::unique_ptr<RenderWorker> worker_;
   WorkerState worker_state_{};
+  LightEntitySync light_sync_;
   uint32_t sequence_{0};
-  uint32_t latest_light_sequence_{0};
+  uint32_t last_admitted_sequence_{0};
   uint32_t latest_solar_sequence_{0};
   uint32_t pending_elevation_sequence_{0};
   uint32_t metrics_generation_{0};
-  bool pending_light_{false};
   bool pending_solar_{false};
   bool pending_elevation_{false};
   bool pending_reboot_{false};

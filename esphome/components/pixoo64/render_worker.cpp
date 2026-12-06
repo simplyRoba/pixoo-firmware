@@ -348,6 +348,10 @@ void RenderWorker::PublishState_(uint32_t now_ms) {
   state_.solar_enabled = solar_enabled;
   state_.solar_due = solar_due;
   state_.panel_fault = app_->phase() == pixoo::FirmwareApp::Phase::kPanelFault;
+  state_.configured_light = app_->configured_light();
+  // A panel fault cuts physical power without changing the light entity's intent.
+  state_.effective_light = {state_.configured_light.on, app_->logical_light().brightness};
+  state_.light_revision = light_revision_;
   state_.processed_sequence = applied_sequence_;
   if (closed) { state_.metrics = snapshot; ++state_.metrics_generation; }
   portEXIT_CRITICAL(&lock_);
@@ -369,7 +373,14 @@ void RenderWorker::Emit_(WorkerOutput output) {
 void RenderWorker::Play(pixoo::Sound sound) { WorkerOutput o; o.kind = WorkerOutputKind::kSoundPlay; o.sound = sound; Emit_(o); }
 void RenderWorker::Stop() { WorkerOutput o; o.kind = WorkerOutputKind::kSoundStop; Emit_(o); }
 void RenderWorker::SetEnabled(bool enabled) { WorkerOutput o; o.kind = WorkerOutputKind::kMicrophoneEnabled; o.flag = enabled; Emit_(o); }
-void RenderWorker::Publish(pixoo::LightState state, bool persistent) { WorkerOutput o; o.kind = WorkerOutputKind::kLight; o.light = state; o.flag = persistent; Emit_(o); }
+void RenderWorker::Publish(pixoo::LightState state, bool persistent) {
+  WorkerOutput output;
+  output.kind = WorkerOutputKind::kLight;
+  output.light = state;
+  output.flag = persistent;
+  output.light_revision = ++light_revision_;
+  Emit_(output);
+}
 void RenderWorker::PublishSolarBrightnessEnabled(bool enabled) { WorkerOutput o; o.kind = WorkerOutputKind::kSolarEnabled; o.flag = enabled; Emit_(o); }
 void RenderWorker::Reboot() { WorkerOutput o; o.kind = WorkerOutputKind::kReboot; Emit_(o); }
 void RenderWorker::FactoryReset() { WorkerOutput o; o.kind = WorkerOutputKind::kFactoryReset; Emit_(o); }
