@@ -54,7 +54,7 @@ Use the factory-image path printed by your successful build. Confirm the image a
 
 After a successful first boot, the fallback access point is named `Pixoo64 Setup`. Its password is the `fallback_ap_password` that you set in `esphome/secrets.yaml`. Join it and use the captive portal to enter Wi-Fi credentials. ESPHome stores the station credentials in device preferences and can reopen the fallback portal when it cannot use the saved network.
 
-The native API uses `api_encryption_key`; Home Assistant or another native-API client needs the matching key. The same key authenticates encrypted OTA; `ota_password` authenticates legacy plaintext OTA. See [OTA update](#ota-update) for upgrade behavior. Keep both values private. The sample values in `secrets.example.yaml` are committed examples and must be replaced.
+Home Assistant, other native-API clients, and the [ESPHome updater](#ota-update) use the device's `api_encryption_key`. The updater will not send firmware without an encrypted connection authenticated with that key. Replace the example values in your local `esphome/secrets.yaml` before flashing and keep that file private.
 
 The configured Home Assistant/native-API surface includes:
 

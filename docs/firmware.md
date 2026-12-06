@@ -283,7 +283,7 @@ The GPIO is not an ESPHome output. Configured ESPHome LEDC outputs must specify 
 |---|---|---|---|
 | Hardware profile | GPIOs, polarity, transport and audio rates, power ramp | `esphome/hardware/pixoo64_rev1.yaml` and component schema | Yes |
 | Build composition | Board/framework, fonts, adapters, dashboard catalog, frame intervals | `esphome/pixoo64.yaml` | Yes |
-| Deployment secrets | API encryption key, OTA password, fallback-AP password | local `esphome/secrets.yaml` | Yes |
+| Deployment secrets | Native API/OTA encryption key, fallback-AP password | local `esphome/secrets.yaml` | Yes |
 | Provisioned state | Wi-Fi credentials | ESPHome/NVS | No |
 | Runtime settings | Light state, solar enable and levels, dashboard, timezone, weather location and refresh interval, now-playing entity and Home Assistant base URL, sound enable | persisted entities and adapter preferences | No |
 | Product policy | Lifecycle delays, brightness and solar scheduling, button behavior, overlay queue and restore rules | `pixoo_app` | Yes |

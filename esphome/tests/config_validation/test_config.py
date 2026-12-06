@@ -69,6 +69,24 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_native_ota_requires_api_encryption_key(self):
+        script = """
+from pathlib import Path
+from esphome.config import read_config
+from esphome.core import CORE
+CORE.config_path = Path('esphome/pixoo64.yaml').resolve()
+config = read_config({})
+ota, = (item for item in config['ota'] if item['platform'] == 'esphome')
+assert 'password' not in ota
+assert ota['encryption']['key'] == config['api']['encryption']['key']
+assert not ota['encryption'].get('allow_plaintext_upload', False)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], cwd=self.fixture,
+            text=True, capture_output=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_app_requires_finite_update_interval_with_or_without_metrics(self):
         for metrics in (True, False):
             with self.subTest(metrics=metrics), tempfile.TemporaryDirectory() as tempdir:

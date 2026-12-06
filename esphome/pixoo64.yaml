@@ -243,7 +243,7 @@ api:
 
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:
     on_begin:
       - pixoo64.begin_firmware_update: pixoo_firmware
     on_error:
