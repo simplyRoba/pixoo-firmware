@@ -21,6 +21,7 @@ class NowPlayingDashboard final : public Dashboard {
   bool ReadyToShow() const override;
   void OnShow(uint32_t now_ms) override;
   void OnHide(uint32_t now_ms) override;
+  void SetVisibleServices(bool enabled, uint32_t now_ms) override;
   void Tick(uint32_t now_ms) override;
   void Render(display::Display &display) const override;
 

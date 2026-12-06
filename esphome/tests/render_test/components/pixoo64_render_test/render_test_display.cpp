@@ -1626,13 +1626,13 @@ void RenderTestDisplay::setup() {
       uint32_t advance(uint32_t elapsed_ms = 1) {
         return this->clock_ms_ += elapsed_ms;
       }
-      void OnShow(uint32_t now_ms) override {
+      void SetVisibleServices(bool enabled, uint32_t now_ms) override {
         this->clock_ms_ = std::max(this->clock_ms_, now_ms);
-        DdpDashboard::OnShow(this->clock_ms_);
+        DdpDashboard::SetVisibleServices(enabled, this->clock_ms_);
       }
-      void OnHide(uint32_t now_ms) override {
-        this->clock_ms_ = std::max(this->clock_ms_, now_ms);
-        DdpDashboard::OnHide(this->clock_ms_);
+      void Hide() {
+        this->SetVisibleServices(false, this->advance());
+        this->OnHide(this->now());
       }
       void loop() override { this->Service_(this->clock_ms_); }
       void on_shutdown() override { DdpDashboard::on_shutdown(); }
@@ -1658,9 +1658,9 @@ void RenderTestDisplay::setup() {
     ddp_valid &= !ddp.active() && ddp.ReadyToShow();
     ddp.CancelPreparation(ddp.advance());
     ddp_valid &= !ddp.active();
-    ddp.OnShow(ddp.advance());
+    ddp.SetVisibleServices(true, ddp.advance());
     ddp_valid &= ddp.active();
-    ddp.OnHide(ddp.advance());
+    ddp.Hide();
     ddp_valid &= !ddp.active() && ddp.HasPresentation();
 
     // Clear a colored display through the dashboard's ordinary drawing path.
@@ -1734,7 +1734,7 @@ void RenderTestDisplay::setup() {
                               [](uint8_t value) { return value == 0; });
       send_ddp(packet(0, nullptr, 0, true));
       drain();
-      ddp.OnShow(ddp.advance());  // Repeated entry must retain the published frame.
+      ddp.SetVisibleServices(true, ddp.advance());  // Repeated enable retains the frame.
       render_ddp();
       ddp_valid &= this->framebuffer_ == expected;
       render_ddp();
@@ -1793,7 +1793,7 @@ void RenderTestDisplay::setup() {
       if (!shutdown_immutable)
         std::printf("render test: FAILED DDP shutdown during render\n");
       ddp_valid &= shutdown_immutable;
-      ddp.OnShow(ddp.advance());
+      ddp.SetVisibleServices(true, ddp.advance());
       ddp.loop();
       publish_frame(expected);
       render_ddp();
@@ -1877,7 +1877,7 @@ void RenderTestDisplay::setup() {
                    ddp.render_calls == before_frozen_render_calls + 1;
 
       TestDdpDashboard competing(ddp_clock_ms);
-      competing.OnShow(ddp.advance());
+      competing.SetVisibleServices(true, ddp.advance());
       competing.loop();
       ddp_valid &= competing.active() && competing.fd() == -1 &&
                    competing.status_has_warning() && !competing.is_failed();
@@ -1888,8 +1888,8 @@ void RenderTestDisplay::setup() {
       // Cancel a published but unread frame across rapid hide/re-entry.
       send_ddp(packet(0, first_rgb, 3, true));
       drain();
-      ddp.OnHide(ddp.advance());
-      ddp.OnShow(ddp.advance());
+      ddp.Hide();
+      ddp.SetVisibleServices(true, ddp.advance());
       ddp.Render(*this);
       ddp_valid &= std::all_of(this->framebuffer_.begin(), this->framebuffer_.end(),
                               [](uint8_t value) { return value == 0; });
@@ -2147,6 +2147,49 @@ void RenderTestDisplay::setup() {
           const auto datagram = packet(tail, first_rgb, 3, true);
           check_app(send_packet(datagram.data(), datagram.size()), "queued UDP send");
         };
+        app.StopwatchStart(ddp.now());
+        tick();
+        check_app(ddp.active() && ddp.fd() >= 0 && tail_matches(),
+                  "timing banner keeps reception and dashboard pixels");
+        queue_tail();
+        drain();  // Publish a frame that the dashboard has not drawn yet.
+        queue_tail();  // Leave another datagram queued in the socket.
+        app.TimingShow(ddp.now());
+        tick();
+        ddp.loop();
+        check_app(!ddp.active() && ddp.fd() == -1 && panel.pixels != app_expected,
+                  "full-screen stopwatch closes listener and replaces base");
+        queue_tail();
+        app.TimingMinimize(ddp.now());
+        tick();
+        check_app(ddp.active() && tail_matches(),
+                  "minimizing resumes with the last drawn image");
+        ddp.loop();
+        drain();
+        app.TimingStop(ddp.now());
+        tick();
+        check_app(ddp.fd() >= 0 && panel.pixels == app_expected,
+                  "resume drops queued and unread frames from before cover");
+
+        app.StopwatchStart(ddp.now());
+        app.TimingShow(ddp.now());
+        tick();
+        ddp.loop();
+        app.SelectDashboard("__lifecycle_first");
+        tick();
+        check_app(!ddp.active() && ddp.fd() == -1 && !hidden_black(),
+                  "selection under cover retains DDP frame without reopening listener");
+        app.TimingStop(ddp.now());
+        tick();
+        ddp.loop();
+        check_app(!ddp.active() && ddp.fd() == -1 && hidden_black(),
+                  "ready replacement on uncover clears DDP without restarting it");
+        app.SelectDashboard("__ddp");
+        tick();
+        ddp.loop();
+        push_tail(latest_rgb);
+        tick(33);
+
         queue_tail();
         app.SelectDashboard("__lifecycle_first");
         tick();
@@ -2250,14 +2293,39 @@ void RenderTestDisplay::setup() {
       auto &dashboard = *this->now_playing_dashboard_;
       const auto shows = source.eligible_true_count();
       const auto hides = source.eligible_false_count();
-      StaticNowPlayingSource::SetCurrentRenderTime(0);
-      dashboard.Prepare(0);
-      now_playing_lifecycle_valid &= dashboard.ReadyToShow() &&
+      pixoo64::content::ContentController controller;
+      controller.add_dashboard(&dashboard);
+      controller.setup();
+      const auto render = [&](uint32_t now, const pixoo::TimingSnapshot &timing) {
+        pixoo::FrameView frame;
+        return controller.RenderContent(now, dashboard.id(), timing, nullptr, 0,
+            true, false, true, false, &frame) && frame.valid();
+      };
+      pixoo::TimingSnapshot timing{pixoo::TimingKind::kTimer,
+          pixoo::TimingPhase::kRunning, 1000, 1000, true};
+      StaticNowPlayingSource::SetCurrentRenderTime(14500);  // Waiting for metadata.
+      now_playing_lifecycle_valid &= !dashboard.ReadyToShow() && render(1, timing) &&
           source.eligible_true_count() == shows + 1;
-      dashboard.OnShow(0);
-      now_playing_lifecycle_valid &= source.eligible_true_count() == shows + 1;
-      dashboard.OnHide(1);
-      now_playing_lifecycle_valid &= source.eligible_false_count() == hides + 1;
+      timing.minimized = false;
+      now_playing_lifecycle_valid &= render(2, timing) &&
+          source.eligible_false_count() == hides + 1;
+      StaticNowPlayingSource::SetCurrentRenderTime(0);  // Ready with artwork.
+      now_playing_lifecycle_valid &= render(3, timing) &&
+          source.eligible_true_count() == shows + 1;
+      const auto copies = source.copy_count();
+      timing.minimized = true;
+      now_playing_lifecycle_valid &= render(4, timing) &&
+          source.eligible_true_count() == shows + 2 && source.copy_count() == copies + 1;
+      timing.minimized = false;
+      now_playing_lifecycle_valid &= render(5, timing) && render(6, timing) &&
+          source.eligible_true_count() == shows + 2 &&
+          source.eligible_false_count() == hides + 2 && source.last_eligibility_ms() == 5;
+      timing.minimized = true;
+      now_playing_lifecycle_valid &= render(7, timing) &&
+          source.eligible_true_count() == shows + 3 && source.last_eligibility_ms() == 7 &&
+          source.copy_count() == copies + 1;
+      controller.HideBaseContent(8);
+      now_playing_lifecycle_valid &= source.eligible_false_count() == hides + 3;
     }
     if (!now_playing_lifecycle_valid) {
       std::printf("render test: FAILED now-playing source lifecycle\n");
@@ -2500,6 +2568,10 @@ void RenderTestDisplay::setup() {
     {
       struct CoveredDashboard final : pixoo64::dashboard::Dashboard {
         int shows{0}, hides{0}, prepares{0}, ticks{0}, cancels{0}, releases{0};
+        int enables{0}, disables{0};
+        void SetVisibleServices(bool enabled, uint32_t) override {
+          ++(enabled ? enables : disables);
+        }
         mutable int allocations{0};
         mutable bool resources{false};
         uint32_t last_tick{0};
@@ -2577,12 +2649,14 @@ void RenderTestDisplay::setup() {
       valid &= pixels() == reaction_pixels;
       valid &= base.shows == 1 && base.hides == 0 &&
                base.prepares == 1 && base.ticks == 1 &&
-               !base.resources && base.allocations == 1 && base.releases == 1;
+               !base.resources && base.allocations == 1 && base.releases == 1 &&
+               base.enables == 1 && base.disables == 1;
       timing.phase = pixoo::TimingPhase::kIdle;
       valid &= render(1000, timing) && pixels() == clean_base;
       valid &= base.shows == 1 && base.hides == 0 &&
                base.prepares == 1 && base.ticks == 2 && base.last_tick == 1000 &&
-               base.resources && base.allocations == 2 && base.releases == 1;
+               base.resources && base.allocations == 2 && base.releases == 1 &&
+               base.enables == 2 && base.disables == 1;
       valid &= render(1001, timing, &notification, 1, false) && base.resources &&
                base.allocations == 2 && base.releases == 1 && base.ticks == 2;
       valid &= render(1002, timing, &reaction, 0) && !base.resources &&
@@ -2612,12 +2686,12 @@ void RenderTestDisplay::setup() {
       pending.ready = true;
       valid &= preparing.RenderContent(2020, "pending", timing, nullptr, 0,
           true, false, true, false, &frame);
-      valid &= pending.prepares == 1 && pending.cancels == 0 &&
+      valid &= pending.prepares == 1 && pending.cancels == 1 &&
                pending.shows == 0 && pending.hides == 0 && pending.ticks == 0;
       timing.phase = pixoo::TimingPhase::kIdle;
       valid &= preparing.RenderContent(2030, "pending", timing, nullptr, 0,
           true, false, true, false, &frame);
-      valid &= pending.prepares == 2 && pending.cancels == 0 &&
+      valid &= pending.prepares == 2 && pending.cancels == 1 &&
                pending.shows == 1 && pending.hides == 0 && pending.ticks == 1;
       // A minimized session follows the ordinary dashboard path, including
       // resource reacquisition and selection changes beneath overlays.
@@ -2651,6 +2725,31 @@ void RenderTestDisplay::setup() {
       valid &= preparing.RenderContent(3130, "pending", timing, nullptr, 0,
           true, false, true, false, &frame);
       valid &= pending.prepares == prepares_before + 1 && pending.shows == 2;
+      CoveredDashboard abandoned, latest;
+      abandoned.set_id("abandoned");
+      abandoned.ready = false;
+      latest.set_id("latest");
+      latest.ready = false;
+      preparing.add_dashboard(&abandoned);
+      preparing.add_dashboard(&latest);
+      const auto select = [&](uint32_t now, const char *id) {
+        return preparing.RenderContent(now, id, timing, nullptr, 0,
+            true, false, true, false, &frame) && frame.valid();
+      };
+      valid &= select(3140, "abandoned") && abandoned.prepares == 1;
+      const int previous_ticks = pending.ticks;
+      const int previous_enables = pending.enables;
+      timing.minimized = false;
+      valid &= select(3150, "latest") && select(3160, "latest") &&
+               abandoned.cancels == 1 && abandoned.shows == 0 &&
+               latest.prepares == 0 && pending.ticks == previous_ticks;
+      timing.minimized = true;
+      valid &= select(3170, "latest") && latest.prepares == 1 && latest.shows == 0 &&
+               pending.ticks == previous_ticks + 1 && pending.enables == previous_enables + 1;
+      latest.ready = true;
+      valid &= select(3180, "latest") && latest.shows == 1 && latest.enables == 1 &&
+               abandoned.prepares == 1 && abandoned.cancels == 1;
+      preparing.HideBaseContent(3190);
       if (!valid) {
         std::printf("render test: FAILED timing cover, phases, or clean reaction restore\n");
         ++failures;

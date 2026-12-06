@@ -91,25 +91,25 @@ void DdpDashboard::Render(display::Display &display) const {
   }
 }
 
-void DdpDashboard::OnShow(uint32_t) {
-  std::lock_guard<std::mutex> lock(this->handoff_mutex_);
-  if (!this->desired_active_) {
-    this->desired_active_ = true;
+void DdpDashboard::SetVisibleServices(bool enabled, uint32_t) {
+  {
+    std::lock_guard<std::mutex> lock(this->handoff_mutex_);
+    if (this->desired_active_ == enabled)
+      return;
+    this->desired_active_ = enabled;
     ++this->generation_;
+    if (!enabled)
+      this->published_index_ = kNoSlot;
   }
+  wake_loop_threadsafe();
 }
 
 void DdpDashboard::OnHide(uint32_t) {
   std::array<uint8_t, pixoo::ddp::kFrameBytes> *reader = nullptr;
   {
     std::lock_guard<std::mutex> lock(this->handoff_mutex_);
-    if (this->desired_active_) {
-      this->desired_active_ = false;
-      ++this->generation_;
-      this->published_index_ = kNoSlot;
-      if (this->handoff_ != nullptr)
-        reader = &this->handoff_->slots[this->reader_index_];
-    }
+    if (this->handoff_ != nullptr)
+      reader = &this->handoff_->slots[this->reader_index_];
   }
   if (reader != nullptr)
     reader->fill(0);

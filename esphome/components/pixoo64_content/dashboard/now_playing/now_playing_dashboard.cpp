@@ -103,14 +103,16 @@ bool NowPlayingDashboard::ReadyToShow() const {
   return NowPlayingPresentation::ReadyToShow(snapshot.data, snapshot.settled);
 }
 
-void NowPlayingDashboard::OnShow(uint32_t now_ms) {
+void NowPlayingDashboard::OnShow(uint32_t) {
   this->presentation_.OnShow();
-  this->SetArtworkEligible_(true, now_ms);
 }
 
-void NowPlayingDashboard::OnHide(uint32_t now_ms) {
+void NowPlayingDashboard::OnHide(uint32_t) {
   this->presentation_.OnHide();
-  this->SetArtworkEligible_(false, now_ms);
+}
+
+void NowPlayingDashboard::SetVisibleServices(bool enabled, uint32_t now_ms) {
+  this->SetArtworkEligible_(enabled, now_ms);
 }
 
 class NowPlayingDashboard::ArtworkBridge final

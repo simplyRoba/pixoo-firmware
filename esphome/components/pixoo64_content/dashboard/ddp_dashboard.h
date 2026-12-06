@@ -15,8 +15,8 @@ class DdpDashboard : public Dashboard, public Component {
  public:
   bool available() const override { return true; }
   void Render(display::Display &display) const override;
-  void OnShow(uint32_t now_ms) override;
   void OnHide(uint32_t now_ms) override;
+  void SetVisibleServices(bool enabled, uint32_t now_ms) override;
   void loop() override;
   void on_shutdown() override;
   bool active() const { std::lock_guard<std::mutex> lock(this->handoff_mutex_); return this->desired_active_; }

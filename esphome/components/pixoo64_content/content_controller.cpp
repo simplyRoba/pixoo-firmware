@@ -464,9 +464,17 @@ uint32_t ContentController::NotificationMinVisibleMs(
   return this->notification_renderer_.ScrollPassMs(notification);
 }
 
+void ContentController::SetVisibleServices_(bool enabled, uint32_t now_ms) {
+  if (this->visible_ == nullptr || this->visible_services_enabled_ == enabled)
+    return;
+  this->visible_services_enabled_ = enabled;
+  this->visible_->SetVisibleServices(enabled, now_ms);
+}
+
 void ContentController::HideVisible_(uint32_t now_ms) {
   if (this->visible_ == nullptr)
     return;
+  this->SetVisibleServices_(false, now_ms);
   this->visible_->OnHide(now_ms);
   this->visible_->ReleaseRenderResources();
   this->visible_ = nullptr;
@@ -747,8 +755,9 @@ bool ContentController::RenderContent(
   if (!reaction && this->reaction_snapshot_active_)
     this->ReleaseReactionBackground_();
 
+  const bool timing_full_screen = timing.visible();
   Dashboard *requested = nullptr;
-  if (base_visible && !timing.visible()) {
+  if (base_visible && !timing_full_screen) {
     requested = this->find_(dashboard_id);
     if (requested == nullptr)
       requested = this->find_(this->default_dashboard_id_);
@@ -759,12 +768,15 @@ bool ContentController::RenderContent(
       this->pending_ = requested;
     if (this->pending_ != nullptr)
       this->pending_->Prepare(now_ms);
-  } else if (!base_visible) {
+  } else {
     this->CancelPending_(now_ms);
-    this->HideVisible_(now_ms);
+    if (base_visible)
+      this->SetVisibleServices_(false, now_ms);
+    else
+      this->HideVisible_(now_ms);
   }
 
-  if (base_visible && render_base && timing.visible()) {
+  if (base_visible && render_base && timing_full_screen) {
     this->framebuffer_->Clear();
     this->timing_view_.Render(*this, timing, this->firmware_update_detail_font_);
   } else if (base_visible && render_base) {
@@ -788,6 +800,7 @@ bool ContentController::RenderContent(
 
     this->framebuffer_->Clear();
     if (this->visible_ != nullptr) {
+      this->SetVisibleServices_(true, now_ms);
       this->visible_->Tick(now_ms);
       if (this->visible_->HasPresentation()) {
         this->visible_->Render(*this);
@@ -856,7 +869,7 @@ bool ContentController::RenderContent(
   }
 
   PopActiveBlendCanvas();
-  if (this->visible_ != nullptr && (timing.visible() || base_frozen))
+  if (this->visible_ != nullptr && (timing_full_screen || base_frozen))
     this->visible_->ReleaseRenderResources();
   const auto &payload = this->framebuffer_->payload();
   *frame = pixoo::FrameView{payload.data(), payload.size()};

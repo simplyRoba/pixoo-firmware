@@ -83,6 +83,7 @@ class ContentController : public display::Display,
   int get_height_internal() override { return pixoo::kHeight; }
 
   Dashboard *find_(const std::string &id) const;
+  void SetVisibleServices_(bool enabled, uint32_t now_ms);
   void HideVisible_(uint32_t now_ms);
   void CancelPending_(uint32_t now_ms);
   void DrawLoading_(uint32_t now_ms);
@@ -102,6 +103,7 @@ class ContentController : public display::Display,
   std::atomic<Dashboard *> capture_visible_{nullptr};
   Dashboard *visible_{nullptr};
   Dashboard *pending_{nullptr};
+  bool visible_services_enabled_{false};
   TimingView timing_view_;
   font::Font *timing_banner_font_{nullptr};
   bool timing_banner_drawn_{false};
