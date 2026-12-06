@@ -20,7 +20,6 @@
 #include "weather_effects.h"
 #include "wmo.h"
 #include "equalizer_processor.h"
-#include "game_of_life.h"
 #include "spectrum.h"
 #include "metadata_policy.h"
 #include "now_playing_art.h"
@@ -29,7 +28,6 @@
 #include "now_playing_timing.h"
 
 using namespace pixoo;
-using pixoo::life::GameOfLifeModel;
 
 void RunDdpTests();
 void RunNowPlayingPresentationTests();
@@ -2313,152 +2311,6 @@ void test_sky_polar_day_and_night_have_no_arc() {
   TEST_ASSERT_FALSE(polar_night.is_daytime);
 }
 
-struct LifeCell {
-  int x;
-  int y;
-};
-
-static void SetLifeCells(GameOfLifeModel &model,
-                         const std::vector<LifeCell> &cells) {
-  for (const LifeCell &cell : cells)
-    model.SetAlive(cell.x, cell.y, true);
-}
-
-static void AssertLifeBoard(const GameOfLifeModel &model,
-                            const std::vector<LifeCell> &alive_cells) {
-  for (int y = 0; y < GameOfLifeModel::kHeight; y++) {
-    for (int x = 0; x < GameOfLifeModel::kWidth; x++) {
-      bool expected = false;
-      for (const LifeCell &cell : alive_cells) {
-        if (cell.x == x && cell.y == y) {
-          expected = true;
-          break;
-        }
-      }
-      TEST_ASSERT_EQUAL_UINT8(expected ? 1 : 0, model.Alive(x, y) ? 1 : 0);
-    }
-  }
-}
-
-static void test_life_default_board_is_blank() {
-  GameOfLifeModel model;
-  TEST_ASSERT_EQUAL(64, GameOfLifeModel::kWidth);
-  TEST_ASSERT_EQUAL(64, GameOfLifeModel::kHeight);
-  TEST_ASSERT_EQUAL(4096, GameOfLifeModel::kCellCount);
-  AssertLifeBoard(model, {});
-}
-
-static void test_life_set_alive_sets_and_clears_a_cell() {
-  GameOfLifeModel model;
-  model.SetAlive(17, 23, true);
-  TEST_ASSERT_TRUE(model.Alive(17, 23));
-  model.SetAlive(17, 23, false);
-  TEST_ASSERT_FALSE(model.Alive(17, 23));
-}
-
-static void test_life_clear_empties_the_board() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{0, 0}, {32, 32}, {63, 63}});
-  model.Clear();
-  AssertLifeBoard(model, {});
-}
-
-static void test_life_bounded_access_ignores_outside_coordinates() {
-  GameOfLifeModel model;
-  model.SetAlive(-1, 0, true);
-  model.SetAlive(0, -1, true);
-  model.SetAlive(GameOfLifeModel::kWidth, 0, true);
-  model.SetAlive(0, GameOfLifeModel::kHeight, true);
-  TEST_ASSERT_FALSE(model.Alive(-1, 0));
-  TEST_ASSERT_FALSE(model.Alive(0, -1));
-  TEST_ASSERT_FALSE(model.Alive(GameOfLifeModel::kWidth, 0));
-  TEST_ASSERT_FALSE(model.Alive(0, GameOfLifeModel::kHeight));
-  AssertLifeBoard(model, {});
-}
-
-static void test_life_underpopulation_kills_a_live_cell() {
-  GameOfLifeModel model;
-  model.SetAlive(32, 32, true);
-  TEST_ASSERT_TRUE(model.Step());
-  TEST_ASSERT_FALSE(model.Alive(32, 32));
-}
-
-static void test_life_overpopulation_kills_a_live_cell() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{32, 32}, {31, 32}, {33, 32}, {32, 31}, {32, 33}});
-  model.Step();
-  TEST_ASSERT_FALSE(model.Alive(32, 32));
-}
-
-static void test_life_live_cell_survives_with_two_neighbors() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{32, 32}, {31, 32}, {33, 32}});
-  model.Step();
-  TEST_ASSERT_TRUE(model.Alive(32, 32));
-}
-
-static void test_life_live_cell_survives_with_three_neighbors() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{32, 32}, {31, 32}, {33, 32}, {32, 31}});
-  model.Step();
-  TEST_ASSERT_TRUE(model.Alive(32, 32));
-}
-
-static void test_life_dead_cell_is_born_with_exactly_three_neighbors() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{31, 31}, {32, 31}, {33, 31}});
-  model.Step();
-  TEST_ASSERT_TRUE(model.Alive(32, 32));
-}
-
-static void test_life_dead_cell_is_not_born_with_two_neighbors() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{31, 32}, {33, 32}});
-  model.Step();
-  TEST_ASSERT_FALSE(model.Alive(32, 32));
-  TEST_ASSERT_FALSE(model.Alive(31, 32));
-  TEST_ASSERT_FALSE(model.Alive(33, 32));
-}
-
-static void test_life_centered_block_is_a_still_life() {
-  GameOfLifeModel model;
-  const std::vector<LifeCell> block = {
-      {31, 31}, {32, 31}, {31, 32}, {32, 32}};
-  SetLifeCells(model, block);
-  TEST_ASSERT_FALSE(model.Step());
-  AssertLifeBoard(model, block);
-}
-
-static void test_life_centered_blinker_has_period_two() {
-  GameOfLifeModel model;
-  const std::vector<LifeCell> horizontal = {{31, 32}, {32, 32}, {33, 32}};
-  const std::vector<LifeCell> vertical = {{32, 31}, {32, 32}, {32, 33}};
-  SetLifeCells(model, horizontal);
-  TEST_ASSERT_TRUE(model.Step());
-  AssertLifeBoard(model, vertical);
-  TEST_ASSERT_TRUE(model.Step());
-  AssertLifeBoard(model, horizontal);
-}
-
-static void test_life_canonical_glider_moves_one_cell_diagonally_after_four_steps() {
-  GameOfLifeModel model;
-  const std::vector<LifeCell> initial = {
-      {31, 30}, {32, 31}, {30, 32}, {31, 32}, {32, 32}};
-  const std::vector<LifeCell> after_four_steps = {
-      {32, 31}, {33, 32}, {31, 33}, {32, 33}, {33, 33}};
-  SetLifeCells(model, initial);
-  for (int i = 0; i < 4; i++)
-    model.Step();
-  AssertLifeBoard(model, after_four_steps);
-}
-
-static void test_life_edges_do_not_wrap() {
-  GameOfLifeModel model;
-  SetLifeCells(model, {{0, 0}, {0, 63}, {63, 0}});
-  model.Step();
-  AssertLifeBoard(model, {});
-}
-
 namespace np = pixoo::now_playing;
 
 static void test_now_playing_playback_states_and_seconds() {
@@ -3352,20 +3204,6 @@ int main(int, char**) {
   RUN_TEST(test_sky_day_fraction_rises_from_sunrise_to_sunset);
   RUN_TEST(test_sky_dayness_ramps_across_twilight);
   RUN_TEST(test_sky_polar_day_and_night_have_no_arc);
-  RUN_TEST(test_life_default_board_is_blank);
-  RUN_TEST(test_life_set_alive_sets_and_clears_a_cell);
-  RUN_TEST(test_life_clear_empties_the_board);
-  RUN_TEST(test_life_bounded_access_ignores_outside_coordinates);
-  RUN_TEST(test_life_underpopulation_kills_a_live_cell);
-  RUN_TEST(test_life_overpopulation_kills_a_live_cell);
-  RUN_TEST(test_life_live_cell_survives_with_two_neighbors);
-  RUN_TEST(test_life_live_cell_survives_with_three_neighbors);
-  RUN_TEST(test_life_dead_cell_is_born_with_exactly_three_neighbors);
-  RUN_TEST(test_life_dead_cell_is_not_born_with_two_neighbors);
-  RUN_TEST(test_life_centered_block_is_a_still_life);
-  RUN_TEST(test_life_centered_blinker_has_period_two);
-  RUN_TEST(test_life_canonical_glider_moves_one_cell_diagonally_after_four_steps);
-  RUN_TEST(test_life_edges_do_not_wrap);
   RUN_TEST(test_now_playing_playback_states_and_seconds);
   RUN_TEST(test_now_playing_progress_interpolation_and_wrap);
   RUN_TEST(test_now_playing_policy_generations_and_deadlines);
