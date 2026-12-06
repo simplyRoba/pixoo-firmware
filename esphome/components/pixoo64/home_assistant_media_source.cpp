@@ -235,12 +235,20 @@ struct HomeAssistantMediaSource::Impl {
       heap_caps_free(body);
   }
 
+  void PublishCompletion(const Completion &result) {
+    if (this->fetch_worker.StopRequested() ||
+        this->decode_worker.StopRequested())
+      return;
+    this->completion.Publish(result);
+    this->attempt.Complete();
+  }
+
   async::AsyncWorker fetch_worker;
   async::AsyncWorker decode_worker;
   async::SnapshotBuffer<Request> request;
   async::SnapshotBuffer<Completion> completion;
-  std::atomic<bool> completion_ready{false};
-  std::atomic<bool> in_flight{false};
+  artwork::AttemptLifecycle attempt;
+
   std::atomic<bool> eligible{false};
   std::atomic<uint32_t> generation{1};
   bool requested_visible{false};
@@ -359,7 +367,6 @@ void HomeAssistantMediaSource::on_shutdown() {
   if (this->impl_ != nullptr) {
     this->impl_->fetch_worker.RequestStop();
     this->impl_->decode_worker.RequestStop();
-    this->impl_->in_flight.store(false, std::memory_order_release);
   }
 }
 
@@ -687,9 +694,13 @@ bool HomeAssistantMediaSource::CopyArtwork(uint64_t expected_identity,
 }
 
 void HomeAssistantMediaSource::ObserveArtworkCompletion_(uint32_t now_ms) {
-  if (this->impl_ == nullptr ||
-      !this->impl_->completion_ready.exchange(false, std::memory_order_acq_rel))
+  if (this->impl_ == nullptr || !this->impl_->attempt.CompletionReady())
     return;
+  this->ApplyArtworkCompletion_(now_ms);
+  this->impl_->attempt.CompletionConsumed();
+}
+
+void HomeAssistantMediaSource::ApplyArtworkCompletion_(uint32_t now_ms) {
   const Impl::Completion completion = this->impl_->completion.Get();
   this->ConsumeArtworkVisibility_();
   if (!this->artwork_fetch_policy_.Accepts(completion.request.generation,
@@ -728,7 +739,8 @@ void HomeAssistantMediaSource::ObserveArtworkCompletion_(uint32_t now_ms) {
 }
 
 void HomeAssistantMediaSource::ScheduleArtwork_(uint32_t now_ms) {
-  if (this->impl_ == nullptr || this->impl_->fetch_worker.StopRequested() ||
+  if (this->impl_ == nullptr || !this->impl_->attempt.IsIdle() ||
+      this->impl_->fetch_worker.StopRequested() ||
       this->impl_->decode_worker.StopRequested() ||
       this->desired_artwork_url_size_ == 0 || this->http_ == nullptr ||
       this->http_gate_ == nullptr)
@@ -812,25 +824,7 @@ void HomeAssistantMediaSource::ScheduleArtwork_(uint32_t now_ms) {
     return;
   }
 
-  // CompleteArtwork(false) marks the visible fallback without changing the
-  // identity. A due retry reopens that same revision as pending.
-  if (data.artwork_availability ==
-          pixoo::now_playing::ArtworkAvailability::kFailed &&
-      this->artwork_fetch_policy_.ShouldStart(
-          now_ms, false,
-          this->impl_->in_flight.load(std::memory_order_acquire)) &&
-      !this->impl_->completion_ready.load(std::memory_order_acquire)) {
-    pixoo::now_playing::NowPlayingData reopened;
-    if (this->policy_.BeginArtworkRetry(
-            data.artwork_identity, data.artwork_revision, now_ms, &reopened)) {
-      this->Publish_(reopened);
-      data = reopened;
-    }
-  }
-  if (this->impl_->completion_ready.load(std::memory_order_acquire) ||
-      !this->artwork_fetch_policy_.ShouldStart(
-          now_ms, false,
-          this->impl_->in_flight.load(std::memory_order_acquire)))
+  if (!this->artwork_fetch_policy_.ShouldStart(now_ms, false, false))
     return;
 
   Impl::Request request{};
@@ -843,31 +837,28 @@ void HomeAssistantMediaSource::ScheduleArtwork_(uint32_t now_ms) {
   const bool eligible = this->impl_->eligible.load(std::memory_order_acquire);
   request.cancellation_generation = this->impl_->generation.load(std::memory_order_acquire);
   taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  if (!eligible)
+  if (!eligible || !this->impl_->attempt.TryStart())
     return;
+
+  // Only an admitted retry reopens the failed revision as pending.
+  if (data.artwork_availability ==
+      pixoo::now_playing::ArtworkAvailability::kFailed) {
+    pixoo::now_playing::NowPlayingData reopened;
+    if (this->policy_.BeginArtworkRetry(
+            request.identity, request.revision, now_ms, &reopened))
+      this->Publish_(reopened);
+  }
   this->impl_->request.Publish(request);
-  this->impl_->in_flight.store(true, std::memory_order_release);
   if (this->impl_->fetch_worker.Wake())
     return;
 
-  this->impl_->in_flight.store(false, std::memory_order_release);
   ESP_LOGW(TAG, "artwork HTTP task unavailable");
-  if (!this->impl_->fetch_worker.StopRequested() &&
-      !this->impl_->decode_worker.StopRequested()) {
-    Impl::Completion completion{};
-    completion.request = request;
-    this->impl_->completion.Publish(completion);
-    this->impl_->completion_ready.store(true, std::memory_order_release);
-  }
+  this->impl_->PublishCompletion({request, false});
 }
 
 void HomeAssistantMediaSource::FetchArtworkJob_() {
-  if (this->impl_ == nullptr)
+  if (this->impl_ == nullptr || this->impl_->fetch_worker.StopRequested())
     return;
-  if (this->impl_->fetch_worker.StopRequested()) {
-    this->impl_->in_flight.store(false, std::memory_order_release);
-    return;
-  }
   const Impl::Request request = this->impl_->request.Get();
   uint8_t *encoded = nullptr;
   size_t encoded_size = 0;
@@ -881,14 +872,7 @@ void HomeAssistantMediaSource::FetchArtworkJob_() {
     return !ArtworkCancelled(&cancellation);
   };
   const auto complete_failure = [&]() {
-    if (!this->impl_->fetch_worker.StopRequested() &&
-        !this->impl_->decode_worker.StopRequested()) {
-      Impl::Completion completion{};
-      completion.request = request;
-      this->impl_->completion.Publish(completion);
-      this->impl_->completion_ready.store(true, std::memory_order_release);
-    }
-    this->impl_->in_flight.store(false, std::memory_order_release);
+    this->impl_->PublishCompletion({request, false});
   };
 
   if (!fetched || !current()) {
@@ -950,10 +934,8 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
     this->impl_->decode_pending = false;
   }
   taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  if (encoded == nullptr) {
-    this->impl_->in_flight.store(false, std::memory_order_release);
+  if (encoded == nullptr)
     return;
-  }
 
   ArtworkCancellationContext cancellation{
       &this->impl_->decode_worker, &this->impl_->eligible,
@@ -1075,12 +1057,7 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
     ESP_LOGD(TAG, "artwork reused");
   else if (completion.succeeded)
     ESP_LOGD(TAG, "artwork updated");
-  if (!this->impl_->decode_worker.StopRequested() &&
-      !this->impl_->fetch_worker.StopRequested()) {
-    this->impl_->completion.Publish(completion);
-    this->impl_->completion_ready.store(true, std::memory_order_release);
-  }
-  this->impl_->in_flight.store(false, std::memory_order_release);
+  this->impl_->PublishCompletion(completion);
 }
 
 bool HomeAssistantMediaSource::FetchArtwork_(const char *url, size_t url_size,

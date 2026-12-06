@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +44,35 @@ inline int8_t SelectWritableSlot(
   }
   return -1;
 }
+
+// The main task admits attempts and consumes completions. The attempt stays
+// active across the fetch/decode handoff; only the terminal producer marks it
+// completed, after publishing the result.
+class AttemptLifecycle {
+ public:
+  bool IsIdle() const {
+    return state_.load(std::memory_order_acquire) == State::kIdle;
+  }
+  bool TryStart() {
+    State expected = State::kIdle;
+    return state_.compare_exchange_strong(expected, State::kActive,
+                                          std::memory_order_acq_rel);
+  }
+  void Complete() {
+    state_.store(State::kCompleted, std::memory_order_release);
+  }
+  bool CompletionReady() const {
+    return state_.load(std::memory_order_acquire) == State::kCompleted;
+  }
+  // The main task calls this after applying or discarding a ready completion.
+  void CompletionConsumed() {
+    state_.store(State::kIdle, std::memory_order_release);
+  }
+
+ private:
+  enum class State : uint32_t { kIdle, kActive, kCompleted };
+  std::atomic<State> state_{State::kIdle};
+};
 
 // Visibility and generation are deliberately independent of metadata. A
 // completion may publish only when both still match its request snapshot.

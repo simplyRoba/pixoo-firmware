@@ -103,6 +103,7 @@ protected:
   bool PersistAtomically_(const now_playing_config::ConfigRecord &next);
   void ClearDesiredArtwork_();
   void ObserveArtworkCompletion_(uint32_t now_ms);
+  void ApplyArtworkCompletion_(uint32_t now_ms);
   void ScheduleArtwork_(uint32_t now_ms);
   void FetchArtworkJob_();
   void DecodeArtworkJob_();

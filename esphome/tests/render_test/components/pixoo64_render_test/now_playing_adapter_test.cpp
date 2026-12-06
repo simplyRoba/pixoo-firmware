@@ -26,6 +26,7 @@ extern "C" void tearDown() {}
 #include "artwork_decoder.h"
 #include "artwork_fetch_policy.h"
 #include "http_body_policy.h"
+#include "metadata_policy.h"
 #include "weather_fetch_policy.h"
 
 namespace cfg = esphome::pixoo64::now_playing_config;
@@ -740,6 +741,62 @@ static void test_artwork_fetch_policy_and_magic() {
   pins[0] = 1;
   pins[1] = 0;
   TEST_ASSERT_EQUAL_INT8(1, artwork::SelectWritableSlot(-1, pins));
+}
+
+static void test_artwork_attempt_completion_blocks_admission_until_consumed() {
+  namespace np = pixoo::now_playing;
+  constexpr uint64_t kIdentity = 17;
+  artwork::AttemptLifecycle attempt;
+  artwork::FetchPolicy fetch;
+  fetch.SetDesired(kIdentity);
+  fetch.SetVisible(true);
+  np::NowPlayingMetadataPolicy metadata;
+  np::NowPlayingData data{};
+  metadata.Reset(true, 1, true, 0, &data);
+  metadata.OnArtworkIdentity(true, kIdentity, 0);
+  metadata.OnPlaybackState(np::PlaybackState::kPlaying, 0);
+  TEST_ASSERT_TRUE(metadata.ForcePublish(0, &data));
+  const uint32_t revision = data.artwork_revision;
+
+  const auto admit = [&](uint32_t now_ms) {
+    return fetch.ShouldStart(now_ms, false, false) && attempt.TryStart();
+  };
+  TEST_ASSERT_TRUE(attempt.IsIdle());
+  TEST_ASSERT_TRUE(admit(0));
+  TEST_ASSERT_FALSE(admit(0));
+
+  // The attempt finishes with a failure between the main task's completion
+  // observation and its scheduling pass. The timing policy still allows work
+  // because the failure has not been applied yet.
+  TEST_ASSERT_FALSE(attempt.CompletionReady());
+  attempt.Complete();
+  TEST_ASSERT_TRUE(fetch.ShouldStart(10, false, false));
+  TEST_ASSERT_FALSE(attempt.IsIdle());
+  TEST_ASSERT_FALSE(admit(10));
+  TEST_ASSERT_TRUE(attempt.CompletionReady());
+  TEST_ASSERT_TRUE(metadata.CompleteArtwork(kIdentity, revision, false, 10, &data));
+  TEST_ASSERT_TRUE(data.artwork_availability == np::ArtworkAvailability::kFailed);
+  TEST_ASSERT_TRUE(fetch.Failed(10));
+  attempt.CompletionConsumed();
+  TEST_ASSERT_FALSE(attempt.CompletionReady());
+
+  TEST_ASSERT_FALSE(admit(5009));
+  TEST_ASSERT_TRUE(admit(5010));
+  TEST_ASSERT_TRUE(metadata.BeginArtworkRetry(kIdentity, revision, 5010, &data));
+  TEST_ASSERT_TRUE(data.artwork_availability == np::ArtworkAvailability::kPending);
+  // Fetch hands off to decode without releasing the attempt.
+  TEST_ASSERT_FALSE(attempt.CompletionReady());
+  TEST_ASSERT_FALSE(admit(5011));
+  attempt.Complete();
+  TEST_ASSERT_FALSE(admit(5011));
+  TEST_ASSERT_TRUE(attempt.CompletionReady());
+  TEST_ASSERT_TRUE(metadata.CompleteArtwork(kIdentity, revision, true, 5011, &data));
+  fetch.Succeeded();
+  attempt.CompletionConsumed();
+  TEST_ASSERT_TRUE(data.artwork_availability == np::ArtworkAvailability::kReady);
+  TEST_ASSERT_EQUAL_UINT32(revision, data.artwork_revision);
+  TEST_ASSERT_TRUE(attempt.IsIdle());
+  TEST_ASSERT_FALSE(admit(5012));
 }
 
 static void test_artwork_crop_mapping_and_color_math() {
@@ -1595,6 +1652,7 @@ int RunNowPlayingAdapterTests() {
   RUN_TEST(test_home_assistant_urls);
   RUN_TEST(test_artwork_urls);
   RUN_TEST(test_artwork_fetch_policy_and_magic);
+  RUN_TEST(test_artwork_attempt_completion_blocks_admission_until_consumed);
   RUN_TEST(test_artwork_crop_mapping_and_color_math);
   RUN_TEST(test_png_chunk_validation);
   RUN_TEST(test_jpeg_marker_validation);
