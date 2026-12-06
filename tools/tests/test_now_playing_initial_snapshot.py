@@ -1,8 +1,9 @@
 """Offline adapter reproduction: real extracted methods and content policy.
 
-The fake API models missing entity/attribute responses and reconnect replay; it
-is not ESPHome or Home Assistant. Artwork, position parsing, workers, persistence,
-and networking are stubbed. Artwork readiness is injected into the real policy.
+The fake API models initial/reconnect replay and sparse live state events, not
+ESPHome or Home Assistant themselves. Artwork, position parsing, workers,
+persistence, and networking are stubbed. Artwork readiness is injected into the
+real policy.
 """
 import pathlib
 import re
@@ -47,7 +48,9 @@ PREAMBLE = r'''
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "metadata_policy.h"
 #include "now_playing_source.h"
@@ -62,20 +65,53 @@ struct FakeAPI {
   std::string root_state = "playing";
   std::map<std::string, std::string> attributes;
   std::vector<Request> requests;
+  using Message = std::pair<std::string, std::string>;
+  std::vector<Message> messages;
+  std::optional<std::string> previous_root;
+  std::map<std::string, std::string> previous_attributes;
   bool is_connected_with_state_subscription() { return connected; }
   void add(const char*, const char* attr, std::function<void(StringRef)> cb, bool once) {
     requests.push_back({attr ? attr : "", once, cb});
   }
   void get_home_assistant_state(const char* e, const char* a, std::function<void(StringRef)> cb) { add(e,a,cb,true); }
   void subscribe_home_assistant_state(const char* e, const char* a, std::function<void(StringRef)> cb) { add(e,a,cb,false); }
+  void send(const Request &r, const std::string &value) {
+    messages.emplace_back(r.attr, value);
+    r.callback(value);
+  }
   void deliver(const Request &r) {
     if (!exists) return;
-    if (r.attr.empty()) { r.callback(root_state); return; }
+    if (r.attr.empty()) { send(r, root_state); return; }
     auto i = attributes.find(r.attr);
-    if (i != attributes.end()) r.callback(i->second);
+    if (i != attributes.end()) send(r, i->second);
   }
-  void sweep() { for (const auto &r : requests) deliver(r); }
-  void live() { for (const auto &r : requests) if (!r.once) deliver(r); }
+  void remember_state() {
+    previous_root = exists ? std::optional(root_state) : std::nullopt;
+    if (exists) previous_attributes = attributes;
+    else previous_attributes.clear();
+  }
+  void sweep() {
+    for (const auto &r : requests) deliver(r);
+    remember_state();
+  }
+  void live() {
+    // Core 2026.11.1 sends only changed, present subscription values, not removals.
+    if (exists) {
+      for (const auto &r : requests) {
+        if (r.once) continue;
+        if (r.attr.empty()) {
+          if (previous_root != root_state) send(r, root_state);
+        } else {
+          const auto old = previous_attributes.find(r.attr);
+          const auto current = attributes.find(r.attr);
+          if (current != attributes.end() &&
+              (old == previous_attributes.end() || old->second != current->second))
+            send(r, current->second);
+        }
+      }
+    }
+    remember_state();
+  }
   void root() { for (const auto &r : requests) if (!r.once && r.attr.empty()) deliver(r); }
 };
 struct FetchPolicy { void ResetRetry() {} };
@@ -160,6 +196,44 @@ static void normal() {
   assert(!NowPlayingPresentation::ReadyToShow(d, true));
   d.artwork_availability = ArtworkAvailability::kFailed;
   assert(NowPlayingPresentation::ReadyToShow(d, true));
+}
+static void shared_artwork_url() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  api.sweep(); ready_art(s); gate(s,true);
+  assert(std::string(s.published.title.bytes) == "Title");
+  api.messages.clear();
+
+  api.attributes["media_content_id"] = "synthetic-track-2";
+  api.attributes["media_title"] = "Second Title";
+  api.live();
+  const std::vector<FakeAPI::Message> expected = {
+    {"media_content_id", "synthetic-track-2"}, {"media_title", "Second Title"}};
+  assert(api.messages == expected);
+
+  // A metadata delta does not imply the second track's artwork is ready.
+  now_ms += kInitialSnapshotQuietMs; s.loop();
+  assert(std::string(s.published.title.bytes) == "Second Title");
+}
+static void live_removals() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  api.sweep();
+  const auto initial = api.messages;
+  api.messages.clear();
+  api.attributes.erase("entity_picture"); api.live();
+  assert(api.messages.empty());
+  api.attributes["entity_picture"] = "/synthetic-art"; api.live();
+  const std::vector<FakeAPI::Message> restored = {{"entity_picture", "/synthetic-art"}};
+  assert(api.messages == restored);
+
+  api.messages.clear();
+  api.exists = false; api.live();
+  assert(api.messages.empty());
+  api.exists = true; api.live();
+  const std::vector<FakeAPI::Message> subscriptions(initial.begin() + 1, initial.end() - 1);
+  assert(api.messages == subscriptions);
+  api.messages.clear();
+  api.sweep();
+  assert(api.messages == initial);
 }
 static void pending_invalidates_immediately() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
@@ -323,6 +397,8 @@ int main(int argc, char **argv) {
   assert(unpublished.ReadSnapshot().settled);
   assert(argc == 2); std::string name = argv[1];
   if (name == "normal") normal();
+  else if (name == "shared_artwork_url") shared_artwork_url();
+  else if (name == "live_removals") live_removals();
   else if (name == "absent") absent_then_reconnect();
   else if (name == "begin") missing("friendly_name");
   else if (name == "end") missing("supported_features");
@@ -389,6 +465,8 @@ class InitialSnapshotTest(unittest.TestCase):
         subprocess.run([str(self.binary), name], check=True)
 
     def test_normal_fast(self): self.scenario('normal')
+    def test_shared_artwork_url_not_resent(self): self.scenario('shared_artwork_url')
+    def test_live_removals_and_replay(self): self.scenario('live_removals')
     def test_pending_invalidates_immediately(self): self.scenario('pending')
     def test_absent_then_reconnect_sparse(self): self.scenario('absent')
     def test_missing_begin(self): self.scenario('begin')
