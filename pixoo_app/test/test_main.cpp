@@ -239,12 +239,8 @@ struct RecordingSound final : SoundPlayer {
 };
 
 struct RecordingLightSink final : LightStateSink {
-  void Publish(LightState state, bool persistent) override {
-    published.push_back(state);
-    persistent_publications.push_back(persistent);
-  }
+  void Publish(LightState state) override { published.push_back(state); }
   std::vector<LightState> published;
-  std::vector<bool> persistent_publications;
 };
 
 struct RecordingSolarBrightnessSink final : SolarBrightnessStateSink {
@@ -1941,7 +1937,7 @@ static void test_same_brightness_echo_preserves_bounce_direction() {
 
   TEST_ASSERT_TRUE(app.Start(0, LightState{true, 1.0f}, "text"));
   app.StepBrightness(1);
-  app.SetUserLight(LightState{true, 0.75f}, 2);
+  app.SetUserLight(LightState{true, 0.75f}, 2, false);
   app.StepBrightness(3);
   TEST_ASSERT_EQUAL(2, sink.published.size());
   AssertLight(sink.published[0], true, 0.75f);
@@ -2163,7 +2159,7 @@ static void test_power_commands_cancel_a_temporary_off_state_wake() {
   app.Tick(1);
   app.Tick(1);
   TEST_ASSERT_TRUE(app.overlay_visible());
-  app.SetUserLight(LightState{false, 0.4f}, 2);
+  app.SetUserLight(LightState{false, 0.4f}, 2, false);
   TEST_ASSERT_EQUAL(0u, app.overlay_queue_size());
   TEST_ASSERT_EQUAL(static_cast<int>(FirmwareApp::Phase::kOff),
                     static_cast<int>(app.phase()));
@@ -2809,7 +2805,7 @@ static void test_expired_timer_power_off_cancels_alarm_repeats() {
     app.Tick(1010);
     const size_t plays = sound.played.size();
     TEST_ASSERT_TRUE(app.timing().phase == TimingPhase::kFinished);
-    app.SetUserLight(LightState{false, 0.4f}, 1011);
+    app.SetUserLight(LightState{false, 0.4f}, 1011, false);
     for (uint32_t now : {4010u, 10010u, 31010u, 40000u})
       app.Tick(now);
     TEST_ASSERT_FALSE(panel.power_on);
@@ -2817,7 +2813,7 @@ static void test_expired_timer_power_off_cancels_alarm_repeats() {
 
     // Turning the screen off before expiry does not cancel the countdown.
     TEST_ASSERT_TRUE(app.TimerStart(1, 41000));
-    app.SetUserLight(LightState{false, 0.4f}, 41100);
+    app.SetUserLight(LightState{false, 0.4f}, 41100, false);
     app.Tick(42000);
     TEST_ASSERT_TRUE(panel.power_on);
     TEST_ASSERT_EQUAL(plays + 1, sound.played.size());
@@ -3236,7 +3232,7 @@ static void test_default_banner_wake_microphone_and_overlay_transitions() {
     TEST_ASSERT_FALSE(microphone.calls.back());
     app.TimingMinimize(10020);
     TEST_ASSERT_TRUE(microphone.calls.back());
-    app.SetUserLight(LightState{false, 0.4f}, 10030);
+    app.SetUserLight(LightState{false, 0.4f}, 10030, false);
     TEST_ASSERT_FALSE(panel.power_on);
     TEST_ASSERT_FALSE(microphone.calls.back());
     TEST_ASSERT_TRUE(app.timing().running());
@@ -3385,8 +3381,7 @@ static void test_solar_brightness_interpolates_clamps_levels_and_invalid_input()
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.8f,
                            app.logical_light().brightness);
   TEST_ASSERT_EQUAL(4, light_sink.published.size());
-  for (bool persistent : light_sink.persistent_publications)
-    TEST_ASSERT_FALSE(persistent);
+  AssertLight(app.configured_light(), true, 0.4f);
 }
 
 static void test_solar_elevation_cadence_is_wrap_safe() {
@@ -3424,16 +3419,18 @@ static void test_solar_mode_manual_power_and_overlay_policy() {
   const int power_calls = panel.power_calls;
   app.SetSolarElevation(-6.0f, 2);
   TEST_ASSERT_EQUAL(power_calls, panel.power_calls);
-  TEST_ASSERT_FALSE(light_sink.persistent_publications.back());
+  AssertLight(app.configured_light(), true, 0.4f);
 
-  // A power-only HA update preserves the mode and automatic level.
+  // A power-only HA update can arrive with the earlier automatic level.
   const size_t publications_before_user_input = light_sink.published.size();
-  app.SetUserLight(LightState{false, 0.2f}, 3);
+  app.SetUserLight(LightState{false, 0.8f}, 3, false);
   TEST_ASSERT_TRUE(app.solar_brightness_enabled());
   TEST_ASSERT_FALSE(app.logical_light().on);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.2f,
                            app.logical_light().brightness);
-  TEST_ASSERT_EQUAL(publications_before_user_input, light_sink.published.size());
+  AssertLight(app.configured_light(), false, 0.4f);
+  TEST_ASSERT_EQUAL(publications_before_user_input + 1, light_sink.published.size());
+  AssertLight(light_sink.published.back(), false, 0.2f);
 
   // The active HA light call owns its requested value; the core only mirrors
   // the switch change and must not publish a stale automatic light state.
@@ -3443,7 +3440,8 @@ static void test_solar_mode_manual_power_and_overlay_policy() {
   TEST_ASSERT_FALSE(solar_sink.published.back());
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.6f,
                            app.logical_light().brightness);
-  TEST_ASSERT_EQUAL(publications_before_user_input, light_sink.published.size());
+  AssertLight(app.configured_light(), false, 0.6f);
+  TEST_ASSERT_EQUAL(publications_before_user_input + 1, light_sink.published.size());
 
   // Disabling from the Solar switch freezes and persists the effective level.
   app.SetSolarBrightnessEnabled(true, 5);
@@ -3452,7 +3450,7 @@ static void test_solar_mode_manual_power_and_overlay_policy() {
                            app.logical_light().brightness);
   app.SetSolarBrightnessEnabled(false, 6);
   TEST_ASSERT_FALSE(app.solar_brightness_enabled());
-  TEST_ASSERT_TRUE(light_sink.persistent_publications.back());
+  AssertLight(app.configured_light(), false, 0.8f);
   AssertLight(light_sink.published.back(), false, 0.8f);
   TEST_ASSERT_EQUAL(1, solar_sink.published.size());
 
@@ -3494,7 +3492,7 @@ static void test_solar_brightness_button_gestures_and_off_state() {
   app.BrightnessButtonPressed(200);
   app.BrightnessButtonReleased(2200);  // Exactly two seconds toggles off.
   TEST_ASSERT_FALSE(app.solar_brightness_enabled());
-  TEST_ASSERT_TRUE(light_sink.persistent_publications.back());
+  AssertLight(app.configured_light(), false, 1.0f);
   app.BrightnessButtonPressed(3000);
   app.BrightnessButtonReleased(13000);  // Inclusive ten seconds toggles on.
   TEST_ASSERT_TRUE(app.solar_brightness_enabled());
@@ -3506,14 +3504,14 @@ static void test_solar_brightness_button_gestures_and_off_state() {
 
   // Once on, a short press takes over from the effective solar level and
   // persists the stepped manual brightness.
-  app.SetUserLight(LightState{true, app.logical_light().brightness}, 25000);
+  app.SetUserLight(LightState{true, app.logical_light().brightness}, 25000, false);
   app.SetSolarElevation(-6.0f, 25001);
   app.BrightnessButtonPressed(26000);
   app.BrightnessButtonReleased(26050);
   TEST_ASSERT_FALSE(app.solar_brightness_enabled());
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.5f,
                            app.logical_light().brightness);
-  TEST_ASSERT_TRUE(light_sink.persistent_publications.back());
+  AssertLight(app.configured_light(), true, 0.5f);
   TEST_ASSERT_EQUAL(3, solar_sink.published.size());
 
   app.BrightnessButtonPressed(27000);
@@ -3542,16 +3540,20 @@ static void test_light_publication_echo_does_not_cancel_an_off_overlay() {
 
   const LightState publication_echo = light_sink.published.back();
   if (!guard.ConsumeIfExpected(publication_echo))
-    app.SetUserLight(publication_echo, 3);
+    app.SetUserLight(publication_echo, 3, false);
   TEST_ASSERT_EQUAL(1u, app.overlay_queue_size());
   TEST_ASSERT_TRUE(panel.power_on);
 
-  // The same state received again is an explicit external off command and
-  // retains the existing overlay-cancellation behavior.
+  // A repeated external Off still cancels the overlay when the entity level
+  // is stale because a new automatic level has not been published yet.
+  app.SetSolarElevation(-6.0f, 4);
   if (!guard.ConsumeIfExpected(publication_echo))
-    app.SetUserLight(publication_echo, 4);
+    app.SetUserLight(publication_echo, 5, false);
   TEST_ASSERT_EQUAL(0u, app.overlay_queue_size());
   TEST_ASSERT_FALSE(panel.power_on);
+  TEST_ASSERT_TRUE(app.solar_brightness_enabled());
+  AssertLight(app.configured_light(), false, 0.4f);
+  AssertLight(app.logical_light(), false, 0.2f);
 }
 
 static void test_power_button_keeps_its_two_second_short_boundary() {

@@ -61,7 +61,8 @@ void FirmwareAppComponent::setup() {
   }
   ESP_LOGI(TAG, "ESPHome/API task on core %d", xPortGetCoreID());
   this->renderer_->CaptureInputs(dashboard_id);
-  this->started_ = this->worker_->Start(this->ReadLight_(), dashboard_id,
+  const auto restored_light = this->ReadLight_();
+  this->started_ = this->worker_->Start(restored_light, dashboard_id,
                                         this->ReadSolarBrightness_());
   if (!this->started_) {
     ESP_LOGE(TAG, "render worker startup failed");
@@ -96,7 +97,14 @@ void FirmwareAppComponent::setup() {
   this->worker_state_ = this->worker_->State();
   this->ReportPanelFault_();
   this->PublishTiming_(millis(), true);
+  // LightState has already restored its preference. Save into the same slot,
+  // but only from admitted worker state, never from merged LightCall values.
+  this->light_preference_ = this->light_->make_entity_preference<light::LightStateRTCState>();
+  this->light_->set_save_enabled(false);
+  this->light_sync_.Restore(restored_light);
+  this->light_->clear_called();
   this->light_->add_remote_values_listener(this);
+  this->light_->add_target_state_reached_listener(this);
   if (has_solar) {
     this->solar_brightness_switch_->add_on_state_callback(
         [this](bool enabled) { this->SetSolarBrightnessEnabled(enabled); });
@@ -119,8 +127,9 @@ void FirmwareAppComponent::update() {
   if (this->stopping_) return;
   const bool worker_stopped = this->worker_->IsStopped();
   this->worker_state_ = this->worker_->State();
+  this->PersistLight_(this->worker_state_.configured_light);
   this->light_sync_.Reconcile(this->worker_state_, worker_stopped,
-                              [this](pixoo::LightState state, bool save) { this->Publish(state, save); });
+                              [this](pixoo::LightState state) { this->PublishLight_(state); });
   const uint32_t now_ms = millis();
   if (!this->worker_state_.panel_fault) this->RefreshSolarElevation_(now_ms, false);
   this->PublishTiming_(now_ms);
@@ -144,21 +153,27 @@ void FirmwareAppComponent::SelectDashboard(const std::string &dashboard_id) {
 }
 
 void FirmwareAppComponent::on_light_remote_values_update() {
-  this->SyncLightFromEntity();
-}
-
-void FirmwareAppComponent::SyncLightFromEntity() {
   if (!this->started_)
     return;
   const pixoo::LightState state = this->ReadLight_();
-  if (this->light_publication_guard_.ConsumeIfExpected(state))
+  const bool called = this->light_->called_since_clear();
+  this->light_->clear_called();
+  const auto brightness_intent = this->light_sync_.ObserveRemote(
+      state, called, [this](pixoo::LightState previous) { this->PublishLight_(previous, true); });
+  if (this->light_publication_guard_.ConsumeIfExpected(state) || !brightness_intent)
     return;
   WorkerCommand command; command.kind = WorkerCommandKind::kLight; command.light = state;
+  command.brightness_intent = *brightness_intent;
   uint32_t admitted;
   if (Submit_(std::move(command), &admitted))
     this->light_sync_.Accepted(admitted);
   else
     this->light_sync_.Rejected(this->last_admitted_sequence_);
+}
+
+void FirmwareAppComponent::on_light_target_state_reached() {
+  if (!this->started_) return;
+  this->light_sync_.TargetReached(this->light_->is_transitioning(), this->light_->called_since_clear());
 }
 
 void FirmwareAppComponent::SetSolarBrightnessEnabled(bool enabled) {
@@ -331,16 +346,27 @@ void FirmwareAppComponent::RequestReboot() {
   if (!worker_ || !worker_->RequestReboot()) Reboot();
 }
 
-void FirmwareAppComponent::Publish(pixoo::LightState state, bool persistent) {
-  if (this->light_ == nullptr)
+void FirmwareAppComponent::PublishLight_(pixoo::LightState state, bool cancel_flash) {
+  const auto remote = this->ReadLight_();
+  if (!cancel_flash && remote.on == state.on && remote.brightness == state.brightness)
     return;
   this->light_publication_guard_.Expect(state);
   this->light_->make_call()
       .set_state(state.on)
       .set_brightness(state.brightness)
       .set_transition_length(0)
-      .set_save(persistent)
+      .set_save(false)
       .perform();
+}
+
+void FirmwareAppComponent::PersistLight_(pixoo::LightState configured) {
+  this->light_sync_.PersistConfigured(configured, [this](pixoo::LightState state) {
+    light::LightStateRTCState saved;
+    saved.color_mode = light::ColorMode::BRIGHTNESS;
+    saved.state = state.on;
+    saved.brightness = state.brightness;
+    return this->light_preference_.save(&saved);
+  });
 }
 
 void FirmwareAppComponent::PublishSolarBrightnessEnabled(bool enabled) {
@@ -360,6 +386,7 @@ void FirmwareAppComponent::Reboot() {
 }
 
 void FirmwareAppComponent::FactoryReset() {
+  factory_reset_ = true;
   if (sound_player_ != nullptr) sound_player_->Stop();
   if (global_preferences != nullptr)
     global_preferences->reset();
@@ -514,16 +541,16 @@ void FirmwareAppComponent::DrainOutputs_(bool allow_reboot) {
     if (run_pending_control()) return;
     switch (output.kind) {
       case WorkerOutputKind::kLight:
-        if (light_sync_.ShouldPublish(output)) Publish(output.light, output.flag);
+        if (!stopping_ && light_sync_.ShouldPublish(output)) PublishLight_(output.light);
         break;
       case WorkerOutputKind::kSolarEnabled:
-        if (!pending_solar_ || !WorkerSequenceBefore(output.sequence, latest_solar_sequence_)) {
+        if (!stopping_ && (!pending_solar_ || !WorkerSequenceBefore(output.sequence, latest_solar_sequence_))) {
           pending_solar_ = false;
           PublishSolarBrightnessEnabled(output.flag);
         }
         break;
       case WorkerOutputKind::kSoundPlay:
-        if (sound_player_ && !ReportPanelFault_()) sound_player_->Play(output.sound);
+        if (sound_player_ && !stopping_ && !ReportPanelFault_()) sound_player_->Play(output.sound);
         break;
       case WorkerOutputKind::kSoundStop: if (sound_player_) sound_player_->Stop(); break;
       case WorkerOutputKind::kMicrophoneEnabled:
@@ -548,12 +575,24 @@ void FirmwareAppComponent::StopWorker_() {
   if (worker_) worker_->RequestStop();
 }
 
+void FirmwareAppComponent::on_safe_shutdown() {
+  persist_on_stop_ = started_ && !factory_reset_;
+}
 void FirmwareAppComponent::on_shutdown() { StopWorker_(); }
 void FirmwareAppComponent::on_powerdown() { StopWorker_(); }
 bool FirmwareAppComponent::teardown() {
   StopWorker_();
+  if (!worker_) return true;
+  if (!worker_->IsStopped()) return false;
   DrainOutputs_(false);
-  return !worker_ || worker_->IsStopped();
+  if (std::exchange(persist_on_stop_, false) && !pending_factory_reset_) {
+    const auto final = worker_->State();
+    this->PersistLight_(final.configured_light);
+    this->PublishSolarBrightnessEnabled(final.solar_enabled);
+    // ESPHome's preference syncer has already run its on_shutdown hook.
+    if (global_preferences != nullptr) global_preferences->sync();
+  }
+  return true;
 }
 
 }  // namespace esphome::pixoo64

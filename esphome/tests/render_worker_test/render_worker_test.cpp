@@ -210,7 +210,7 @@ void test_commands_and_backpressure() {
   {
     Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
     start_running(worker);
-    WorkerCommand light; light.kind = WorkerCommandKind::kLight; light.light = {true, .4f}; light.sequence = 1; submit(worker, std::move(light));
+    WorkerCommand light; light.kind = WorkerCommandKind::kLight; light.light = {true, .4f}; light.brightness_intent = true; light.sequence = 1; submit(worker, std::move(light));
     WorkerCommand dash; dash.kind = WorkerCommandKind::kDashboard; dash.dashboard = "mic"; dash.sequence = 2; submit(worker, std::move(dash));
     WorkerCommand note; note.kind = WorkerCommandKind::kNotification; note.notification.reset(make_notification()); note.notification->notification.text = "hello"; note.notification->has_sound = true; note.sequence = 3; submit(worker, std::move(note));
     processed(worker, 3);
@@ -247,50 +247,74 @@ void test_commands_and_backpressure() {
   join_tasks(); assert(p.shutdown == 1 && p.released);
 }
 
+struct SimulatedLight {
+  explicit SimulatedLight(RenderWorker &worker) : worker(worker) { sync.Restore(remote); }
+
+  bool Perform(pixoo::LightState state) {
+    // ESPHome merges omitted fields before notifying its listener. Its
+    // post-listener automatic save is disabled for this entity.
+    remote = state;
+    const bool brightness_intent = sync.ObserveLight(remote);
+    if (guard.ConsumeIfExpected(remote)) return true;
+    ++external_calls;
+    WorkerCommand command;
+    command.kind = WorkerCommandKind::kLight;
+    command.sequence = ++sequence;
+    command.light = remote;
+    command.brightness_intent = brightness_intent;
+    const bool accepted = worker.Submit(std::move(command));
+    if (accepted) sync.Accepted(last_admitted = sequence);
+    else sync.Rejected(last_admitted);
+    return accepted;
+  }
+
+  bool Power(bool on) { return Perform({on, remote.brightness}); }
+
+  void Publish(pixoo::LightState state) {
+    if (remote.on == state.on && remote.brightness == state.brightness) return;
+    publications.push_back(state);
+    guard.Expect(state);
+    Perform(state);
+  }
+
+  void PersistAndReconcile() {
+    const auto state = worker.State();
+    sync.PersistConfigured(state.configured_light, [&](pixoo::LightState light) {
+      ++saves;
+      saved = light;
+      return true;
+    });
+    sync.Reconcile(state, false, [&](pixoo::LightState light) {
+      ++repair_calls;
+      Publish(light);
+    });
+  }
+
+  void DrainLight() {
+    WorkerOutput output;
+    while (worker.ReadOutput(&output)) {
+      if (output.kind != WorkerOutputKind::kLight || !sync.ShouldPublish(output)) continue;
+      ++output_calls;
+      Publish(output.light);
+    }
+  }
+
+  RenderWorker &worker;
+  LightEntitySync sync;
+  pixoo::LightStatePublicationGuard guard;
+  pixoo::LightState remote{true, .4f}, saved = remote;
+  uint32_t sequence = 0, last_admitted = 0;
+  unsigned external_calls = 0, repair_calls = 0, output_calls = 0, saves = 0;
+  std::vector<pixoo::LightState> publications;
+};
+
 void test_rejected_light_publication_is_reconciled(bool newer_input) {
   Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
   {
     Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
     start_running(worker, {true, .4f}, {true, 1.0f, .2f});
-    LightEntitySync sync;
-    pixoo::LightStatePublicationGuard guard;
-    pixoo::LightState remote{true, .4f}, saved = remote;
-    uint32_t sequence = 0, last_admitted = 0;
-    unsigned external_calls = 0, repair_calls = 0, output_calls = 0;
-    bool accepted = false;
-    auto perform = [&](pixoo::LightState state, bool save) {
-      remote = state;
-      if (!guard.ConsumeIfExpected(remote)) {
-        ++external_calls;
-        WorkerCommand command;
-        command.kind = WorkerCommandKind::kLight;
-        command.sequence = ++sequence;
-        command.light = remote;
-        accepted = worker.Submit(std::move(command));
-        if (accepted) sync.Accepted(last_admitted = sequence);
-        else sync.Rejected(last_admitted);
-      }
-      // ESPHome's LightCall::perform saves after invoking its publication listener.
-      if (save) saved = remote;
-    };
-    auto publish = [&](pixoo::LightState state, bool save) {
-      guard.Expect(state);
-      perform(state, save);
-    };
-    auto drain_light = [&] {
-      WorkerOutput output;
-      while (worker.ReadOutput(&output)) {
-        if (output.kind != WorkerOutputKind::kLight || !sync.ShouldPublish(output)) continue;
-        ++output_calls;
-        publish(output.light, output.flag);
-      }
-    };
-    auto reconcile = [&] {
-      sync.Reconcile(worker.State(), false, [&](pixoo::LightState state, bool save) {
-        ++repair_calls;
-        publish(state, save);
-      });
-    };
+    SimulatedLight entity(worker);
+    auto &sequence = entity.sequence;
 
     WorkerCommand elevation;
     elevation.kind = WorkerCommandKind::kSolarElevation;
@@ -298,8 +322,8 @@ void test_rejected_light_publication_is_reconciled(bool newer_input) {
     elevation.sequence = ++sequence;
     submit(worker, std::move(elevation));
     processed(worker, sequence);
-    drain_light();
-    assert(remote.brightness == .2f && saved.brightness == .4f);
+    entity.DrainLight();
+    assert(entity.remote.brightness == .2f && entity.saved.brightness == .4f);
 
     block_next(worker, ++sequence);
     for (unsigned i = 0; i < 31; ++i) {
@@ -308,25 +332,24 @@ void test_rejected_light_publication_is_reconciled(bool newer_input) {
       command.sequence = ++sequence;
       submit(worker, std::move(command));
     }
-    perform({false, .2f}, true);
-    assert(accepted);
-    perform({true, .9f}, true);
-    assert(!accepted && remote.on && saved.on && saved.brightness == .9f);
-    reconcile();
-    assert(repair_calls == 0 && remote.brightness == .9f && saved.brightness == .9f);
+    assert(entity.Power(false));
+    assert(!entity.Perform({true, .9f}));
+    assert(entity.remote.on && entity.saved.on && entity.saved.brightness == .4f);
+    entity.PersistAndReconcile();
+    assert(entity.repair_calls == 0 && entity.remote.brightness == .9f && entity.saves == 0);
     unblock();
-    processed(worker, last_admitted);
+    processed(worker, entity.last_admitted);
 
     if (newer_input) {
       // An accepted publication arriving before repair supersedes the older one.
       assert(worker.RequestFirmwareUpdate(101));
       poll([&] { return worker.State().update_completed_sequence == 101; });
-      perform({true, .6f}, true);
-      assert(accepted);
-      reconcile();
-      assert(repair_calls == 0 && remote.on && remote.brightness == .6f && saved.brightness == .6f);
+      assert(entity.Perform({true, .6f}));
+      entity.PersistAndReconcile();
+      assert(entity.repair_calls == 0 && entity.remote.on && entity.remote.brightness == .6f);
+      assert(!entity.saved.on && entity.saved.brightness == .4f);
       worker.ResumeFirmwareUpdate(101);
-      processed(worker, last_admitted);
+      processed(worker, entity.last_admitted);
     } else {
       // This automatic publication is already included in the repair snapshot,
       // but remains queued when the main task takes that snapshot.
@@ -338,17 +361,166 @@ void test_rejected_light_publication_is_reconciled(bool newer_input) {
       submit(worker, std::move(levels));
       processed(worker, sequence);
     }
-    reconcile();
-    drain_light();
-    assert(output_calls == 1);
+    entity.PersistAndReconcile();
+    entity.DrainLight();
+    assert(entity.output_calls == 1 && entity.repair_calls == 1);
     if (newer_input) {
-      assert(remote.on && remote.brightness == .6f && saved.on && saved.brightness == .6f);
-      assert(!worker.State().solar_enabled && external_calls == 3 && repair_calls == 1);
+      assert(entity.remote.on && entity.remote.brightness == .6f);
+      assert(entity.saved.on && entity.saved.brightness == .6f);
+      assert(!worker.State().solar_enabled && entity.external_calls == 3);
+      assert(entity.publications.size() == 1);
     } else {
-      assert(!remote.on && remote.brightness == .25f && !saved.on && saved.brightness == .4f);
-      assert(worker.State().solar_enabled && external_calls == 2 && repair_calls == 2);
+      assert(!entity.remote.on && entity.remote.brightness == .25f);
+      assert(!entity.saved.on && entity.saved.brightness == .4f);
+      assert(worker.State().solar_enabled && entity.external_calls == 2);
+      assert(entity.publications.size() == 2);
     }
     worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_panel_fault_reconciles_admitted_light() {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker, {true, .4f}, {true, 1.0f, .2f});
+    SimulatedLight entity(worker);
+    WorkerCommand elevation;
+    elevation.kind = WorkerCommandKind::kSolarElevation;
+    elevation.value = -6.0f;
+    elevation.sequence = ++entity.sequence;
+    submit(worker, std::move(elevation));
+    processed(worker, entity.sequence);
+    assert(worker.RequestFirmwareUpdate(42));
+    poll([&] { return worker.State().update_completed_sequence == 42; });
+    assert(entity.Perform({false, .9f}));
+    {
+      std::lock_guard<std::mutex> lock(p.mutex);
+      p.inject_service_fault = true;
+    }
+    poll([&] { return worker.State().panel_fault; });
+    entity.PersistAndReconcile();
+    assert(entity.repair_calls == 0 && !entity.remote.on && entity.remote.brightness == .9f);
+    assert(entity.Perform({false, .8f}));
+    worker.ResumeFirmwareUpdate(42);
+    processed(worker, entity.last_admitted);
+    entity.PersistAndReconcile();
+    entity.DrainLight();
+    assert(entity.repair_calls == 1 && entity.output_calls == 0);
+    assert(entity.remote.on && entity.remote.brightness == .2f);
+    assert(entity.saves == 0 && entity.saved.on && entity.saved.brightness == .4f);
+    assert(worker.State().solar_enabled);
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_solar_power_only_preserves_restored_manual_brightness(bool physical_button) {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  const pixoo::SolarBrightnessConfig solar{true, 1.0f, .2f};
+  pixoo::LightState saved;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker, {true, .4f}, solar);
+    SimulatedLight entity(worker);
+    auto elevation = [&](float degrees) {
+      WorkerCommand command;
+      command.kind = WorkerCommandKind::kSolarElevation;
+      command.value = degrees;
+      command.sequence = ++entity.sequence;
+      submit(worker, std::move(command));
+      processed(worker, entity.sequence);
+    };
+    elevation(-6.0f);
+    entity.DrainLight();
+    entity.PersistAndReconcile();
+    assert(entity.remote.on && entity.remote.brightness == .2f && entity.saves == 0);
+
+    elevation(6.0f);
+    if (physical_button) {
+      entity.DrainLight();
+      WorkerCommand pressed;
+      pressed.kind = WorkerCommandKind::kPowerPressed;
+      pressed.sequence = ++entity.sequence;
+      submit(worker, std::move(pressed));
+      advance(60);
+      WorkerCommand released;
+      released.kind = WorkerCommandKind::kPowerReleased;
+      released.sequence = ++entity.sequence;
+      submit(worker, std::move(released));
+    } else {
+      // The new effective level is queued, but the power call merges the old
+      // entity level. It must not be interpreted as a manual adjustment.
+      assert(entity.remote.brightness == .2f && worker.State().effective_light.brightness == 1.0f);
+      assert(entity.Power(false));
+    }
+    processed(worker, entity.sequence);
+    entity.DrainLight();
+    entity.PersistAndReconcile();
+    assert(worker.State().solar_enabled);
+    assert(!entity.remote.on && entity.remote.brightness == 1.0f);
+    assert(!entity.saved.on && entity.saved.brightness == .4f && entity.saves == 1);
+    assert(entity.external_calls == (physical_button ? 0u : 1u));
+    assert(entity.publications.size() == (physical_button ? 3u : 2u));
+    saved = entity.saved;
+
+    if (!physical_button) {
+      // A genuine adjustment can equal the pending automatic level. Intent
+      // depends on the entity's previous level, not on the worker's level.
+      elevation(-6.0f);
+      assert(entity.Perform({false, .2f}));
+      processed(worker, entity.sequence);
+      entity.DrainLight();
+      entity.PersistAndReconcile();
+      assert(!worker.State().solar_enabled);
+      assert(!entity.saved.on && entity.saved.brightness == .2f && entity.saves == 2);
+      assert(entity.publications.size() == 2);
+    }
+    worker.RequestStop();
+  }
+  join_tasks();
+
+  // RESTORE_AND_ON forces power on while restoring the saved brightness.
+  Probe reboot_probe; probe = &reboot_probe; reboot_probe.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    assert(worker.Start({true, saved.brightness}, "default", solar));
+    assert(worker.State().effective_light.on && worker.State().effective_light.brightness == .4f);
+    WorkerCommand elevation;
+    elevation.kind = WorkerCommandKind::kSolarElevation;
+    elevation.value = 6.0f;
+    elevation.sequence = 1;
+    submit(worker, std::move(elevation));
+    processed(worker, 1);
+    assert(worker.State().effective_light.brightness == 1.0f);
+    assert(worker.State().configured_light.brightness == .4f);
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_final_light_snapshot_without_poll(bool ota) {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker, {true, .4f}, {true, 1.0f, .2f});
+    SimulatedLight entity(worker);
+    assert(entity.Perform({false, .65f}));
+    processed(worker, entity.last_admitted);
+    if (ota) {
+      assert(worker.RequestFirmwareUpdate(42));
+      poll([&] { return worker.State().update_completed_sequence == 42; });
+    }
+    // No periodic preference poll or solar publication drain before shutdown.
+    worker.RequestStop();
+    poll([&] { return worker.IsStopped(); });
+    const auto final = worker.State();
+    assert(!final.configured_light.on && final.configured_light.brightness == .65f);
+    assert(!final.solar_enabled);
+    assert(entity.saved.on && entity.saved.brightness == .4f);
+    entity.PersistAndReconcile();
+    assert(!entity.saved.on && entity.saved.brightness == .65f);
   }
   join_tasks();
 }
@@ -746,6 +918,11 @@ int main() {
   test_queued_light_off_cancels_overlay_before_on(); test_commands_and_backpressure();
   test_rejected_light_publication_is_reconciled(false);
   test_rejected_light_publication_is_reconciled(true);
+  test_panel_fault_reconciles_admitted_light();
+  test_solar_power_only_preserves_restored_manual_brightness(false);
+  test_solar_power_only_preserves_restored_manual_brightness(true);
+  test_final_light_snapshot_without_poll(false);
+  test_final_light_snapshot_without_poll(true);
   test_delayed_commands_and_coalescing(); test_system_output_latch();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
   test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();

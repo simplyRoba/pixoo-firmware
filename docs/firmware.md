@@ -60,7 +60,7 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 | `RenderPort` | `FirmwareApp` | `ContentController` | Dashboard lookup, boot/update frames, dashboard rendering, notification composition, and reaction composition. |
 | `SoundPlayer` | `FirmwareApp` | `RenderWorker` | Queue play/stop requests for the main-task RTTTL adapter. |
 | `MicrophonePort` | `FirmwareApp` | `RenderWorker` | Queue capture requests for the main-task microphone adapter. |
-| `LightStateSink` | `FirmwareApp` | `RenderWorker` | Queue persistent manual or transient automatic light-state publications. |
+| `LightStateSink` | `FirmwareApp` | `RenderWorker` | Queue effective light-state publications; configured light state is carried separately in the worker snapshot. |
 | `SolarBrightnessStateSink` | `FirmwareApp` | `RenderWorker` | Queue mode publications for the main-task switch adapter. |
 | `SystemPort` | `FirmwareApp` | `RenderWorker` | Request a main-task reboot or preference reset. |
 | `FrameMetricsPort` | `FirmwareApp` | `RenderWorker` | Collect regular-frame preparation and deadline metrics for main-task publication. |
@@ -71,7 +71,9 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 
 `FirmwareAppComponent` applies worker outputs through the concrete ESPHome adapters and supplies solar elevation from an ESPHome `sun::Sun` calculator. The worker keeps the latest pending dashboard and solar state updates. User light commands share the bounded FIFO with notification, reaction, and timing actions so that an Off command can cancel overlays and stop their sound even if an On command is already queued. The component logs a warning when the worker rejects a command because the queue is full or unavailable. Button edges use a separate bounded queue. OTA and reboot requests are independent of queue capacity.
 
-ESPHome publishes an external light call before saving its remote values. If the worker rejects the command, the component reconciles on a later main-task update, after the call has returned and the worker has accounted for earlier admissions and any newer admitted light call. The component saves the worker's configured power and manual brightness, then publishes a different effective brightness without saving it. The adapter suppresses its own publication callbacks and skips queued light outputs already covered by the worker snapshot. The rejection does not replace or reorder a queued command.
+ESPHome's remote-values listener receives merged light state, not the call's original fields. The adapter compares brightness with the last observed entity level, including its own publications, and sends that brightness intent with the power state to the worker. A call that leaves the entity level unchanged is treated as power-only, even when a newer effective level is waiting to be published. The adapter identifies native flash calls from the order of ESPHome's target-reached and remote-value callbacks and cancels them before another call can inherit the temporary values. Neither the flash nor its rollback becomes a worker command. After ESPHome restores brightness and forces the light on at startup (`RESTORE_AND_ON`), the adapter disables automatic saving of remote values and saves only the worker's configured power and manual brightness in that same preference. Effective-brightness publications do not write the preference. Safe reboot, including after a successful firmware OTA, flushes configured light and solar mode from the same stopped-worker snapshot. Factory reset skips that flush.
+
+If a light command cannot enter the queue or is discarded because of a latched panel fault, the component restores the effective entity state on a later main-task update, after the worker has accounted for earlier admissions and any newer admitted light call. The adapter suppresses its own publication callbacks and skips queued light outputs already covered by the worker snapshot. The rejection does not replace or reorder a queued command.
 
 ### 2.3 Ownership and lifetime
 
@@ -192,7 +194,7 @@ Deadlines use wrap-safe unsigned time arithmetic. A delayed poll renders at the 
 
 Before OTA flash writes begin, the main task waits for the worker to acknowledge its pause or stop. A running worker suspends microphone capture and attempts a forced update frame before acknowledging; a faulted panel skips the frame. The main task rejects queued capture-enable requests during OTA and services ESPHome's microphone loop until it releases the capture task and driver, then drives the microphone enable line low. Microphone stop is required even if the worker has stopped. If either condition remains unmet at the 3-second deadline, the device restarts before writing flash. An OTA error resumes a paused worker and restores capture only if it is still eligible, without clearing a panel fault. Reboot and factory reset remain available; shutdown waits for the worker to drain owned panel transfers, release its resources, and stop.
 
-`FirmwareApp` owns Solar Brightness policy; the adapter supplies elevation once per minute, retrying unavailable data each second. Automatic light publications are transient, keep manual brightness separate, and change neither panel power nor an off-panel overlay's full-brightness wake.
+`FirmwareApp` owns Solar Brightness policy; the adapter supplies elevation once per minute, retrying unavailable data each second. Automatic brightness changes neither panel power nor an off-panel overlay's full-brightness wake. Power-only commands from the light entity and the power button preserve both solar mode and the configured manual brightness. A manual brightness adjustment takes over from solar mode, and explicitly switching solar mode off makes the current effective level the new manual level.
 
 A dashboard selection resolves through `RenderPort`'s trusted catalog. The result contains its canonical ID, frame interval, and microphone requirement. The application enables capture only when base content is visible, the requested dashboard requires capture, timing is not full-screen, and no OTA update is active. Retaining an outgoing equalizer during preparation does not keep its microphone enabled.
 
@@ -317,7 +319,7 @@ The architecture keeps most behavior below framework boundaries so each layer ca
 | `pixoo_app` | Native tests for lifecycle and product policy using fake ports. |
 | `pixoo_content` | Native tests for weather, now-playing, DSP, clock, and DDP models. |
 | ESPHome composition | Configuration tests for schemas, references, and expected invalid wiring. |
-| Host integration | Deterministic render snapshots; now-playing configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures; light rejection and reconciliation with simulated ESPHome publication and saving. |
+| Host integration | Deterministic render snapshots; now-playing configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures; light intent and flash rejection through real ESPHome light callbacks; power toggles, persistence, and rejection reconciliation with simulated publications and preferences. |
 | Hardware adapters | ESP32 target compilation plus behavior on the documented board. |
 
 The commands and snapshot-update procedure are owned by [CONTRIBUTING.md](../CONTRIBUTING.md#required-checks).

@@ -40,6 +40,7 @@ struct WorkerCommand {
   float second_value{0};
   int32_t integer{0};
   bool enabled{false};
+  bool brightness_intent{false};
 };
 
 enum class WorkerOutputKind : uint8_t {

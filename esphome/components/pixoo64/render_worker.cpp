@@ -303,7 +303,7 @@ void RenderWorker::Apply_(WorkerCommand &c) {
   }
   switch (c.kind) {
     case WorkerCommandKind::kDashboard: app_->SelectDashboard(c.dashboard); break;
-    case WorkerCommandKind::kLight: app_->SetUserLight(c.light, t); break;
+    case WorkerCommandKind::kLight: app_->SetUserLight(c.light, t, c.brightness_intent); break;
     case WorkerCommandKind::kSolarEnabled: app_->SetSolarBrightnessEnabled(c.enabled, t); break;
     case WorkerCommandKind::kSolarLevels: app_->SetSolarBrightnessLevels(c.value, c.second_value, t); break;
     case WorkerCommandKind::kSolarElevation: app_->SetSolarElevation(c.value, t); break;
@@ -373,11 +373,10 @@ void RenderWorker::Emit_(WorkerOutput output) {
 void RenderWorker::Play(pixoo::Sound sound) { WorkerOutput o; o.kind = WorkerOutputKind::kSoundPlay; o.sound = sound; Emit_(o); }
 void RenderWorker::Stop() { WorkerOutput o; o.kind = WorkerOutputKind::kSoundStop; Emit_(o); }
 void RenderWorker::SetEnabled(bool enabled) { WorkerOutput o; o.kind = WorkerOutputKind::kMicrophoneEnabled; o.flag = enabled; Emit_(o); }
-void RenderWorker::Publish(pixoo::LightState state, bool persistent) {
+void RenderWorker::Publish(pixoo::LightState state) {
   WorkerOutput output;
   output.kind = WorkerOutputKind::kLight;
   output.light = state;
-  output.flag = persistent;
   output.light_revision = ++light_revision_;
   Emit_(output);
 }

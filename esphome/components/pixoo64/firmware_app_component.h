@@ -34,12 +34,14 @@ class TimingButton final : public button::Button {
 };
 
 class FirmwareAppComponent final : public PollingComponent,
-                                   public light::LightRemoteValuesListener {
+                                   public light::LightRemoteValuesListener,
+                                   public light::LightTargetStateReachedListener {
  public:
   ~FirmwareAppComponent();
   void setup() override;
   void update() override;
   void dump_config() override;
+  void on_safe_shutdown() override;
   void on_shutdown() override;
   void on_powerdown() override;
   bool teardown() override;
@@ -95,7 +97,7 @@ class FirmwareAppComponent final : public PollingComponent,
   void set_busy_drops_sensor(sensor::Sensor *sensor) { this->busy_drops_sensor_ = sensor; }
   void SelectDashboard(const std::string &dashboard_id);
   void on_light_remote_values_update() override;
-  void SyncLightFromEntity();
+  void on_light_target_state_reached() override;
   void SetSolarBrightnessEnabled(bool enabled);
   void SolarBrightnessLevelsChanged();
   void SolarLocationChanged();
@@ -126,7 +128,6 @@ class FirmwareAppComponent final : public PollingComponent,
   void set_timing_button(uint8_t index, button::Button *value) { timing_buttons_[index] = value; }
   void RequestReboot();
 
-  void Publish(pixoo::LightState state, bool persistent);
   void PublishSolarBrightnessEnabled(bool enabled);
   void Reboot();
   void FactoryReset();
@@ -145,6 +146,8 @@ class FirmwareAppComponent final : public PollingComponent,
   bool timing_published_{false};
   static bool ParseSound_(const std::string &name, pixoo::Sound *sound);
   pixoo::LightState ReadLight_() const;
+  void PublishLight_(pixoo::LightState state, bool cancel_flash = false);
+  void PersistLight_(pixoo::LightState configured);
   pixoo::SolarBrightnessConfig ReadSolarBrightness_() const;
   void RefreshSolarElevation_(uint32_t now_ms, bool force);
   bool Submit_(WorkerCommand command, uint32_t *sequence = nullptr);
@@ -179,6 +182,7 @@ class FirmwareAppComponent final : public PollingComponent,
   std::unique_ptr<RenderWorker> worker_;
   WorkerState worker_state_{};
   LightEntitySync light_sync_;
+  ESPPreferenceObject light_preference_;
   uint32_t sequence_{0};
   uint32_t last_admitted_sequence_{0};
   uint32_t latest_solar_sequence_{0};
@@ -188,6 +192,8 @@ class FirmwareAppComponent final : public PollingComponent,
   bool pending_elevation_{false};
   bool pending_reboot_{false};
   bool pending_factory_reset_{false};
+  bool factory_reset_{false};
+  bool persist_on_stop_{false};
   bool panel_fault_reported_{false};
   uint32_t firmware_update_ticket_{0};
   bool firmware_update_active_{false};

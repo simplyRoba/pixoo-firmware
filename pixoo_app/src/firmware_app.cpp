@@ -225,7 +225,7 @@ void FirmwareApp::SetSolarElevation(float elevation_degrees, uint32_t now_ms) {
     this->next_solar_evaluation_ms_ = now_ms + kSolarBrightnessRetryMs;
     return;
   }
-  this->ApplySolarBrightness_(now_ms);
+  this->ApplySolarBrightness_();
   this->next_solar_evaluation_ms_ = now_ms + kSolarBrightnessEvaluationMs;
 }
 
@@ -235,7 +235,7 @@ void FirmwareApp::SetSolarBrightnessEnabled(bool enabled, uint32_t now_ms) {
 
 void FirmwareApp::SetSolarBrightnessEnabled_(
     bool enabled, uint32_t now_ms, bool publish_mode,
-    bool persist_effective_brightness) {
+    bool publish_light) {
   if (this->phase_ == Phase::kPanelFault || enabled == this->solar_brightness_.enabled)
     return;
 
@@ -243,8 +243,8 @@ void FirmwareApp::SetSolarBrightnessEnabled_(
   if (!enabled) {
     this->configured_light_.brightness = this->logical_light_.brightness;
     this->SyncBrightnessBounce_(this->configured_light_.brightness);
-    if (persist_effective_brightness && this->light_sink_ != nullptr)
-      this->light_sink_->Publish(this->logical_light_, true);
+    if (publish_light)
+      this->PublishLight_();
   } else {
     // A new sample is required after every disabled interval; a retained solar
     // elevation may be arbitrarily old.
@@ -260,7 +260,7 @@ void FirmwareApp::SetSolarBrightnessEnabled_(
 
 void FirmwareApp::SetSolarBrightnessLevels(float day_brightness,
                                            float night_brightness,
-                                           uint32_t now_ms) {
+                                           uint32_t /*now_ms*/) {
   if (this->phase_ == Phase::kPanelFault) return;
   const float day = ClampSolarBrightness_(day_brightness);
   const float night = ClampSolarBrightness_(night_brightness);
@@ -271,15 +271,7 @@ void FirmwareApp::SetSolarBrightnessLevels(float day_brightness,
   this->solar_brightness_.night_brightness = night;
   if (this->solar_brightness_.enabled && this->solar_elevation_received_ &&
       std::isfinite(this->solar_elevation_degrees_))
-    this->ApplySolarBrightness_(now_ms);
-}
-
-void FirmwareApp::ApplySolarBrightness_(uint32_t now_ms) {
-  this->ApplyEffectiveBrightness_(
-      SolarBrightnessForElevation_(this->solar_elevation_degrees_,
-                                   this->solar_brightness_.day_brightness,
-                                   this->solar_brightness_.night_brightness),
-      now_ms, false, false);
+    this->ApplySolarBrightness_();
 }
 
 void FirmwareApp::PublishSolarBrightnessEnabled_() {
@@ -589,34 +581,33 @@ void FirmwareApp::RenderRunning_(uint32_t now_ms) {
   }
 }
 
-void FirmwareApp::SetUserLight(LightState light, uint32_t now_ms) {
+void FirmwareApp::SetUserLight(LightState light, uint32_t now_ms, bool brightness_intent) {
   if (this->CheckPanelFault(now_ms)) return;
-  light.brightness = ClampBrightness_(light.brightness);
-  const bool brightness_changed =
-      light.brightness != this->logical_light_.brightness;
-  if (this->solar_brightness_.enabled && brightness_changed) {
-    // The inbound ESPHome light call already owns publication and persistence
-    // of the requested level. Only mirror the resulting manual-mode change.
-    this->SetSolarBrightnessEnabled_(false, now_ms, true, false);
-  }
-
-  if (this->solar_brightness_.enabled) {
-    // A power-only entity operation echoes the displayed automatic brightness.
-    // Preserve the separately persisted manual level in that case.
-    light.brightness = this->logical_light_.brightness;
-    this->configured_light_.on = light.on;
-  } else {
-    this->configured_light_ = light;
-  }
-  if (brightness_changed)
+  const float entity_brightness = light.brightness;
+  if (brightness_intent) {
+    if (this->solar_brightness_.enabled)
+      this->SetSolarBrightnessEnabled_(false, now_ms, true, false);
+    light.brightness = ClampBrightness_(light.brightness);
+    this->configured_light_.brightness = light.brightness;
     this->SyncBrightnessBounce_(light.brightness);
-  this->ApplyUserLight_(light, now_ms, false);
+  } else {
+    light.brightness = this->logical_light_.brightness;
+  }
+  this->configured_light_.on = light.on;
+  this->ApplyUserLight_(light, now_ms, brightness_intent);
+  if (light.brightness != entity_brightness)
+    this->PublishLight_();
 }
 
-void FirmwareApp::ApplyEffectiveBrightness_(float brightness, uint32_t /*now_ms*/,
-                                            bool persistent,
-                                            bool update_off_overlay_wake) {
-  brightness = ClampBrightness_(brightness);
+void FirmwareApp::PublishLight_() {
+  if (this->light_sink_ != nullptr && this->phase_ != Phase::kPanelFault)
+    this->light_sink_->Publish(this->logical_light_);
+}
+
+void FirmwareApp::ApplySolarBrightness_() {
+  const float brightness = SolarBrightnessForElevation_(
+      this->solar_elevation_degrees_, this->solar_brightness_.day_brightness,
+      this->solar_brightness_.night_brightness);
   if (brightness == this->logical_light_.brightness)
     return;
   this->logical_light_.brightness = brightness;
@@ -625,30 +616,29 @@ void FirmwareApp::ApplyEffectiveBrightness_(float brightness, uint32_t /*now_ms*
   const bool temporary_off_wake = this->overlay_queue_size_ != 0 &&
                                   !this->overlay_saved_light_.on &&
                                   !this->timing_wake_;
-  if (!temporary_off_wake || update_off_overlay_wake)
+  if (!temporary_off_wake)
     this->panel_.SetBrightness(brightness);
-  if (this->light_sink_ != nullptr)
-    this->light_sink_->Publish(this->logical_light_, persistent);
+  this->PublishLight_();
   if (this->logical_light_.on && this->phase_ == Phase::kRunning)
     this->base_render_requested_ = true;
 }
 
 void FirmwareApp::ApplyUserLight_(LightState light, uint32_t now_ms,
-                                  bool publish) {
+                                  bool brightness_intent) {
   light.brightness = ClampBrightness_(light.brightness);
   const bool power_changed = light.on != this->logical_light_.on;
   const bool brightness_changed =
       light.brightness != this->logical_light_.brightness;
   const bool had_overlay = this->overlay_queue_size_ != 0;
   const bool timing_power_command = this->timing_wake_ &&
-      (power_changed || !brightness_changed);
+      (power_changed || !brightness_intent);
   if (power_changed || timing_power_command)
     this->timing_wake_ = false;
   // While an overlay has temporarily woken a logically-off panel, an explicit
   // off command repeats the off state. A changed brightness still means only a
   // brightness command and leaves the queue running.
   const bool repeated_off_command =
-      had_overlay && !light.on && !power_changed && !brightness_changed;
+      had_overlay && !light.on && !power_changed && !brightness_intent;
   const bool overlay_sound_stopped =
       had_overlay && (power_changed || repeated_off_command || timing_power_command) &&
       this->CancelOverlayQueueWithoutRestore_();
@@ -683,8 +673,6 @@ void FirmwareApp::ApplyUserLight_(LightState light, uint32_t now_ms,
       this->phase_ == Phase::kRunning)
     this->base_render_requested_ = true;
   this->ReconcileMicrophone_();
-  if (publish && this->light_sink_ != nullptr)
-    this->light_sink_->Publish(this->logical_light_, true);
 }
 
 void FirmwareApp::PowerButtonPressed(uint32_t now_ms) {
@@ -769,7 +757,8 @@ void FirmwareApp::TogglePower(uint32_t now_ms) {
   // temporary wake into a permanent on state.
   next.on = this->overlay_queue_size_ != 0 || this->timing_wake_ ? false : !next.on;
   this->configured_light_.on = next.on;
-  this->ApplyUserLight_(next, now_ms, true);
+  this->ApplyUserLight_(next, now_ms, false);
+  this->PublishLight_();
 }
 
 void FirmwareApp::StepBrightness(uint32_t now_ms) {
@@ -793,6 +782,7 @@ void FirmwareApp::StepBrightness(uint32_t now_ms) {
   light.brightness = static_cast<float>(next + 1) * 0.25f;
   this->configured_light_.brightness = light.brightness;
   this->ApplyUserLight_(light, now_ms, true);
+  this->PublishLight_();
 }
 
 void FirmwareApp::OpenTiming_(uint32_t now_ms, bool minimized) {

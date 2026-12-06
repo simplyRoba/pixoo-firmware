@@ -113,9 +113,8 @@ class FrameMetricsPort {
 class LightStateSink {
  public:
   virtual ~LightStateSink() = default;
-  // Persistent publications represent user intent. Transient publications
-  // expose an automatic effective level without replacing that intent.
-  virtual void Publish(LightState state, bool persistent) = 0;
+  // Publish the visible state; configured_light() is the persistence source.
+  virtual void Publish(LightState state) = 0;
 };
 
 class SolarBrightnessStateSink {
@@ -231,7 +230,7 @@ class FirmwareApp {
 
   // External entity state is inbound user intent. It is never echoed back to
   // the sink, which prevents a publish/callback feedback loop.
-  void SetUserLight(LightState light, uint32_t now_ms);
+  void SetUserLight(LightState light, uint32_t now_ms, bool brightness_intent = true);
 
   // Debounced button edges enter the application without gesture meaning.
   // Timing and action selection remain native, host-tested product policy.
@@ -298,13 +297,11 @@ class FirmwareApp {
   bool StopSoundIfOwned_(SoundOwner owner);
   void StopTimerAlarm_();
 
-  void ApplyUserLight_(LightState light, uint32_t now_ms, bool publish);
-  void ApplyEffectiveBrightness_(float brightness, uint32_t now_ms,
-                                 bool persistent, bool update_off_overlay_wake);
-  void ApplySolarBrightness_(uint32_t now_ms);
+  void ApplyUserLight_(LightState light, uint32_t now_ms, bool brightness_intent);
+  void ApplySolarBrightness_();
   void SetSolarBrightnessEnabled_(bool enabled, uint32_t now_ms,
-                                  bool publish_mode,
-                                  bool persist_effective_brightness);
+                                  bool publish_mode, bool publish_light);
+  void PublishLight_();
   void PublishSolarBrightnessEnabled_();
   bool EnqueueOverlay_(OverlayRequest request, uint32_t now_ms);
   void PromoteOverlay_();

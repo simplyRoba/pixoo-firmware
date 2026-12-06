@@ -9,6 +9,45 @@ namespace esphome::pixoo64 {
 // Main-task projection of the worker's light state into the ESPHome entity.
 class LightEntitySync {
  public:
+  void Restore(pixoo::LightState light) {
+    entity_light_ = light;
+    saved_light_ = light;
+  }
+
+  // The listener sees merged values. Compare with the last entity level,
+  // including our own publications, not with the worker's effective level.
+  bool ObserveLight(pixoo::LightState light) {
+    const bool changed = light.brightness != entity_light_.brightness;
+    entity_light_ = light;
+    return changed;
+  }
+
+  template<typename Save>
+  void PersistConfigured(pixoo::LightState light, Save save) {
+    if (light.on == saved_light_.on && light.brightness == saved_light_.brightness) return;
+    if (save(light)) saved_light_ = light;
+  }
+
+  void TargetReached(bool transitioning, bool called) {
+    // ESPHome invokes the target listener before publishing an instant or flash
+    // call; only the flash has a transformer at that point. A regular transition
+    // invokes it at completion, after the transformer is released.
+    flash_call_ = transitioning && called;
+  }
+
+  template<typename Restore>
+  std::optional<bool> ObserveRemote(pixoo::LightState light, bool called, Restore restore) {
+    if (!called) return std::nullopt;
+    if (flash_call_) {
+      flash_call_ = false;
+      // Cancel before another call can inherit the temporary state. This is the
+      // initial call's publication, not a callback from transformer teardown.
+      restore(entity_light_);
+      return std::nullopt;
+    }
+    return ObserveLight(light);
+  }
+
   void Accepted(uint32_t sequence) {
     pending_light_ = sequence;
     if (repair_pending_) repair_sequence_ = sequence;
@@ -36,9 +75,11 @@ class LightEntitySync {
     return true;
   }
 
-  // Run outside the remote-values listener: LightCall saves after notifying it.
   template<typename Publish>
   void Reconcile(const WorkerState &state, bool worker_stopped, Publish publish) {
+    // A command can be admitted to the FIFO but discarded by a latched fault.
+    if (state.panel_fault && pending_light_ && !repair_pending_)
+      Rejected(*pending_light_);
     if (!repair_pending_) return;
     if (!worker_stopped &&
         ((repair_sequence_ != 0 && WorkerSequenceBefore(state.processed_sequence, repair_sequence_)) ||
@@ -46,15 +87,8 @@ class LightEntitySync {
       return;
 
     const uint32_t input_revision = input_revision_;
-    // ESPHome saves its remote values, so save the manual setting first, then
-    // publish a different solar level without saving it.
-    publish(state.configured_light, true);
+    publish(state.effective_light);
     if (input_revision_ != input_revision) return;
-    if (state.effective_light.on != state.configured_light.on ||
-        state.effective_light.brightness != state.configured_light.brightness) {
-      publish(state.effective_light, false);
-      if (input_revision_ != input_revision) return;
-    }
     restored_revision_ = state.light_revision;
     drained_revision_.reset();
     pending_light_.reset();
@@ -62,12 +96,15 @@ class LightEntitySync {
   }
 
  private:
+  pixoo::LightState saved_light_{};
+  pixoo::LightState entity_light_{};
   std::optional<uint32_t> pending_light_;
   std::optional<uint32_t> drained_revision_;
   std::optional<uint32_t> restored_revision_;
   uint32_t repair_sequence_{0};
   uint32_t input_revision_{0};
   bool repair_pending_{false};
+  bool flash_call_{false};
 };
 
 }  // namespace esphome::pixoo64

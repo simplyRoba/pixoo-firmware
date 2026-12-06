@@ -25,6 +25,7 @@
 #ifdef USE_JSON
 #include "open_meteo_parser.h"
 #endif
+#include "light_entity_sync_test.h"
 #include "png.h"
 #include "pixoo_frame.h"
 #include "pixoo_output.h"
@@ -3183,6 +3184,7 @@ void RenderTestDisplay::setup() {
 #ifdef USE_PIXOO64_NOW_PLAYING
     failures += RunNowPlayingAdapterTests();
 #endif
+    failures += RunLightEntitySyncTest();
 
     std::exit(failures == 0 ? 0 : 1);
   });

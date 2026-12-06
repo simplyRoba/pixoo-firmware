@@ -46,7 +46,7 @@ class RenderWorker final : public pixoo::SoundPlayer,
   void Play(pixoo::Sound sound) override;
   void Stop() override;
   void SetEnabled(bool enabled) override;
-  void Publish(pixoo::LightState state, bool persistent) override;
+  void Publish(pixoo::LightState state) override;
   void PublishSolarBrightnessEnabled(bool enabled) override;
   void Reboot() override;
   void FactoryReset() override;
