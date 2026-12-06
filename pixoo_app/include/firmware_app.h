@@ -39,6 +39,9 @@ class PanelPort {
   // post-power settle delay. Ramping adapters report it after every real
   // SetPower(true) transition, including the first startup transition.
   virtual uint32_t LastPowerOnDelayMs() const { return 0; }
+  // Sticky for this boot. The adapter cuts panel power before reporting a fault.
+  // A false presentation without a fault may be retried on the next deadline.
+  virtual bool HasFault() const { return false; }
   virtual bool Initialize() = 0;
   virtual void SetBrightness(float brightness) = 0;
   virtual bool Present(FrameView frame, bool force) = 0;
@@ -194,6 +197,7 @@ class FirmwareApp {
     kWaitingInit,
     kBootAnimation,
     kRunning,
+    kPanelFault,
   };
 
   // Borrows overlay_queue_storage for this object's lifetime when supplied;
@@ -208,10 +212,13 @@ class FirmwareApp {
               OverlayQueueStorage *overlay_queue_storage = nullptr,
               SolarBrightnessStateSink *solar_brightness_sink = nullptr);
 
+  // A panel fault leaves the application available for reboot and shutdown.
   bool Start(uint32_t now_ms, LightState initial_light,
              const std::string &initial_dashboard_id,
              SolarBrightnessConfig solar_brightness = SolarBrightnessConfig{});
   void Tick(uint32_t now_ms);
+  // Observe faults from transport servicing, even while rendering is paused.
+  bool CheckPanelFault(uint32_t now_ms);
 
   // The adapter owns wall-clock and coordinate validation and supplies the
   // resulting elevation. The core owns the brightness policy and cadence.
@@ -307,6 +314,7 @@ class FirmwareApp {
   const OverlayRequest &CurrentOverlayRequest_() const;
   void BeginWaitingInit_(uint32_t now_ms, uint32_t delay_ms);
   void BeginRepowerWaiting_(uint32_t now_ms);
+  bool SetPanelPower_(bool on, uint32_t now_ms);
   void RenderRunning_(uint32_t now_ms);
   bool BaseContentVisible_() const;
   void ReconcileMicrophone_();

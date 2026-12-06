@@ -47,12 +47,6 @@ void FirmwareAppComponent::setup() {
     this->mark_failed();
     return;
   }
-  if (this->panel_component_->is_failed()) {
-    ESP_LOGE(TAG, "panel adapter setup failed");
-    this->mark_failed();
-    return;
-  }
-
   const std::string dashboard_id = this->dashboard_select_->current_option().c_str();
 
   this->worker_.reset(new (std::nothrow) RenderWorker(
@@ -98,6 +92,7 @@ void FirmwareAppComponent::setup() {
     });
   }
   this->worker_state_ = this->worker_->State();
+  this->ReportPanelFault_();
   this->PublishTiming_(millis(), true);
   this->light_->add_remote_values_listener(this);
   if (has_solar) {
@@ -112,7 +107,7 @@ void FirmwareAppComponent::setup() {
     this->solar_longitude_->add_on_state_callback(
         [this](float) { this->SolarLocationChanged(); });
     this->solar_refresh_requested_ = this->worker_state_.solar_enabled;
-    this->RefreshSolarElevation_(millis(), true);
+    if (!this->worker_state_.panel_fault) this->RefreshSolarElevation_(millis(), true);
   }
 }
 
@@ -122,7 +117,7 @@ void FirmwareAppComponent::update() {
   if (this->stopping_) return;
   this->worker_state_ = this->worker_->State();
   const uint32_t now_ms = millis();
-  this->RefreshSolarElevation_(now_ms, false);
+  if (!this->worker_state_.panel_fault) this->RefreshSolarElevation_(now_ms, false);
   this->PublishTiming_(now_ms);
   this->PublishFrameMetrics_();
 }
@@ -136,6 +131,7 @@ void FirmwareAppComponent::dump_config() {
 }
 
 void FirmwareAppComponent::SelectDashboard(const std::string &dashboard_id) {
+  if (this->ReportPanelFault_()) return;
   if (this->renderer_ != nullptr)
     this->renderer_->CaptureInputs(dashboard_id);
   WorkerCommand command; command.kind = WorkerCommandKind::kDashboard;
@@ -443,8 +439,20 @@ bool FirmwareAppComponent::Submit_(WorkerCommand command, uint32_t *sequence) {
   return true;
 }
 
+bool FirmwareAppComponent::ReportPanelFault_() {
+  if (!panel_fault_reported_ && worker_ && worker_->State().panel_fault) {
+    panel_fault_reported_ = true;
+    if (microphone_) microphone_->SetEnabled(false);
+    if (sound_player_) sound_player_->Stop();
+    ESP_LOGE(TAG, "Panel fault: display disabled until reboot");
+    this->status_set_error();
+  }
+  return panel_fault_reported_;
+}
+
 void FirmwareAppComponent::DrainOutputs_(bool allow_reboot) {
   if (!worker_) return;
+  ReportPanelFault_();
   auto run_pending_control = [this, allow_reboot]() {
     if (!allow_reboot || stopping_) return false;
     if (pending_factory_reset_) {
@@ -486,10 +494,13 @@ void FirmwareAppComponent::DrainOutputs_(bool allow_reboot) {
           PublishSolarBrightnessEnabled(output.flag);
         }
         break;
-      case WorkerOutputKind::kSoundPlay: if (sound_player_) sound_player_->Play(output.sound); break;
+      case WorkerOutputKind::kSoundPlay:
+        if (sound_player_ && !ReportPanelFault_()) sound_player_->Play(output.sound);
+        break;
       case WorkerOutputKind::kSoundStop: if (sound_player_) sound_player_->Stop(); break;
       case WorkerOutputKind::kMicrophoneEnabled:
-        if (microphone_ && !stopping_) microphone_->SetEnabled(output.flag);
+        if (microphone_ && !stopping_ && (!output.flag || !ReportPanelFault_()))
+          microphone_->SetEnabled(output.flag);
         break;
       case WorkerOutputKind::kReboot:
       case WorkerOutputKind::kFactoryReset:

@@ -16,7 +16,7 @@ ESPHome YAML is the compile-time composition root. Its schemas validate the conf
 
 `pixoo::FirmwareApp` is the single owner of lifecycle, user-intent, and overlay policy state. Renderer buffers, dashboard animation, weather snapshots, and DSP state remain with their respective components. `FirmwareApp` decides:
 
-- whether the display is off, waiting for panel initialization, showing the boot presentation, or running;
+- whether the display is off, waiting for panel initialization, showing the boot presentation, running, or disabled by a latched panel fault;
 - when the selected dashboard and any overlay must render;
 - how power, manual and effective brightness, solar scheduling, buttons, dashboard selection, notifications, reactions, sounds, reboot, and factory reset interact;
 - when microphone capture is required; and
@@ -56,7 +56,7 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 
 | Port | Consumer | Production adapter | Responsibility |
 |---|---|---|---|
-| `PanelPort` | `FirmwareApp` | `Pixoo64Panel` | Panel power, initialization, brightness, queued frame presentation, and panel transport resources. |
+| `PanelPort` | `FirmwareApp` | `Pixoo64Panel` | Panel power, initialization, brightness, queued frame presentation, and latched transport or power fault status. |
 | `RenderPort` | `FirmwareApp` | `ContentController` | Dashboard lookup, boot/update frames, dashboard rendering, notification composition, and reaction composition. |
 | `SoundPlayer` | `FirmwareApp` | `RenderWorker` | Queue play/stop requests for the main-task RTTTL adapter. |
 | `MicrophonePort` | `FirmwareApp` | `RenderWorker` | Queue capture requests for the main-task microphone adapter. |
@@ -167,7 +167,7 @@ These models do not draw through ESPHome. The concrete dashboard classes under `
 
 ## 4. Lifecycle and scheduling
 
-`FirmwareApp::Phase` has four states:
+`FirmwareApp::Phase` has five states:
 
 | Phase | Meaning |
 |---|---|
@@ -175,8 +175,9 @@ These models do not draw through ESPHome. The concrete dashboard classes under `
 | `kWaitingInit` | The panel rail is on and the application is waiting for the configured settle deadline before initialization. |
 | `kBootAnimation` | The first successful initialization is showing the timed boot presentation. |
 | `kRunning` | The selected dashboard and any queued overlay are scheduled normally. |
+| `kPanelFault` | A latched panel fault disables the display until reboot. Dashboard visibility services, rendering, microphone capture, overlays, timing, and presentation sounds stop. |
 
-When startup restores the light as on, the initial transition uses the configured cold initialization delay. If startup restores it as off, the first later off→on transition uses the shorter repower delay, as do subsequent repowers. The panel adapter reports time spent in its synchronous power ramp so the application can account for that before the remaining settle wait. If `PanelPort::Initialize()` fails after the deadline, the application remains in `kWaitingInit` and retries on each 5 ms service poll; there is currently no backoff or separate failure phase.
+When startup restores the light as on, the initial transition uses the configured cold initialization delay. If startup restores it as off, the first later off→on transition uses the shorter repower delay, as do subsequent repowers. The panel adapter reports time spent in its synchronous power ramp so the application can account for that before the remaining settle wait. A failed initialization without a latched fault remains in `kWaitingInit` and retries at the service interval. A latched fault, including one found during transport servicing, instead transitions to `kPanelFault`; queued commands cannot wake or render the panel. The worker publishes this state to the main task, which reports a persistent component error and logs that a reboot is required, without changing saved light intent.
 
 The worker's 5 ms service interval is only a service opportunity. Actual rendering follows separate deadlines:
 
@@ -187,7 +188,7 @@ The worker's 5 ms service interval is only a service opportunity. Actual renderi
 
 Deadlines use wrap-safe unsigned time arithmetic. A delayed poll renders at the current tick and advances the deadline; it does not render a burst of missed frames when worker execution is delayed.
 
-OTA waits for the worker to attempt a forced update frame and acknowledge its pause before flash writes begin. OTA errors resume the worker. Shutdown waits for the worker to drain panel transfers, release its resources, and stop.
+OTA waits for the worker to attempt a forced update frame and acknowledge its pause before flash writes begin. A faulted panel skips the update frame but still acknowledges the pause. OTA errors resume worker servicing without clearing a panel fault. Reboot and factory reset remain available; shutdown waits for the worker to drain owned panel transfers, release its resources, and stop.
 
 `FirmwareApp` owns Solar Brightness policy; the adapter supplies elevation once per minute, retrying unavailable data each second. Automatic light publications are transient, keep manual brightness separate, and change neither panel power nor an off-panel overlay's full-brightness wake.
 
@@ -258,16 +259,17 @@ The microphone callback fills four retained sample-window slots in PSRAM, one sl
 
 - translates power, initialization, brightness, and presentation requests into the panel operations;
 - consumes each borrowed `FrameView` before returning and queues ordinary frames for SPI DMA;
-- rejects a non-forced presentation while a previous transfer remains outstanding;
+- rejects a non-forced presentation while a previous transfer remains outstanding without latching a fault; the application can present again at the next deadline;
 - waits for completion on forced presentation and before power-off or teardown;
 - retains transfer and previous-frame storage instead of allocating during presentation;
 - exposes synchronous power-on time to the application lifecycle;
-- owns hardware-resource setup and idempotent teardown state; and
-- rejects later operations once shutdown or teardown begins.
+- owns hardware-resource setup and idempotent teardown state;
+- cuts LED power and latches a fault on power or transport driver failures, including failed SPI submission, control transfer, or chip-select operation; and
+- rejects further requests to power or drive the panel after a latched fault or once shutdown begins.
 
 The final DMA completion callback releases chip select. `FirmwareApp` owns when power and initialization occur. `FrameOutput` owns brightness scaling and unchanged-frame comparison; `Pixoo64Panel` supplies the production maximum resend interval.
 
-`Pixoo64Panel` exclusively owns the active-high LED rail gate. Component setup drives GPIO22 low before the worker starts. The worker configures ESP-IDF LEDC with zero duty on classic ESP32 channel 8 (low-speed channel 0, timer 0), at 1 kHz. The worker raises duty in nominal 1 ms steps over the board profile's 120 ms soft-start, then latches a steady high level and reports actual elapsed time to `FirmwareApp`. Cold-start and repower settle delays remain application policy. Power-off drains queued SPI transfers before latching the gate low. LEDC operation failures force the gate back to plain GPIO low; teardown leaves it low and releases the timer.
+`Pixoo64Panel` exclusively owns the active-high LED rail gate. Component setup drives GPIO22 low before the worker starts. The worker configures ESP-IDF LEDC with zero duty on classic ESP32 channel 8 (low-speed channel 0, timer 0), at 1 kHz. The worker raises duty in nominal 1 ms steps over the board profile's 120 ms soft-start, then latches a steady high level and reports actual elapsed time to `FirmwareApp`. Cold-start and repower settle delays remain application policy. Power-off drains queued SPI transfers before latching the gate low. On a runtime fault the adapter forces the gate back to plain GPIO low; teardown leaves it low and releases the timer. If the driver cannot establish ownership of a DMA descriptor, the adapter attempts to cut LED power and immediately restarts rather than risk reusing or freeing memory still owned by the driver. Failure to force the gate low also triggers an immediate restart.
 
 The GPIO is not an ESPHome output. Configured ESPHome LEDC outputs must specify a channel and cannot use channel 8 or channel 9, which share the panel's timer. The RTTTL buzzer remains an ESPHome output on the separate high-speed channel 0.
 

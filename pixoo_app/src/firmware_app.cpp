@@ -143,6 +143,7 @@ void FirmwareApp::SyncBrightnessBounce_(float brightness) {
 bool FirmwareApp::Start(uint32_t now_ms, LightState initial_light,
                         const std::string &initial_dashboard_id,
                         SolarBrightnessConfig solar_brightness) {
+  if (this->CheckPanelFault(now_ms)) return true;
   // A restarted application must not leave an earlier dashboard, boot, or
   // overlay presentation running into its new lifecycle.
   this->renderer_.HideBaseContent(now_ms);
@@ -186,9 +187,8 @@ bool FirmwareApp::Start(uint32_t now_ms, LightState initial_light,
       initial_selection.id.empty()) {
     this->selected_dashboard_ = {};
     this->panel_.SetBrightness(this->logical_light_.brightness);
-    this->panel_.SetPower(false);
-    this->ReconcileMicrophone_();
-    return false;
+    this->SetPanelPower_(false, now_ms);
+    return this->phase_ == Phase::kPanelFault;
   }
   initial_selection.frame_interval_ms =
       ValidFrameInterval_(initial_selection.frame_interval_ms);
@@ -196,24 +196,24 @@ bool FirmwareApp::Start(uint32_t now_ms, LightState initial_light,
   this->panel_.SetBrightness(this->logical_light_.brightness);
 
   if (!this->logical_light_.on) {
-    this->panel_.SetPower(false);
-    this->ReconcileMicrophone_();
+    this->SetPanelPower_(false, now_ms);
     return true;
   }
 
-  this->panel_.SetPower(true);
-  this->BeginWaitingInit_(now_ms, this->config_.cold_init_delay_ms +
-                                     this->panel_.LastPowerOnDelayMs());
+  if (this->SetPanelPower_(true, now_ms))
+    this->BeginWaitingInit_(now_ms, this->config_.cold_init_delay_ms +
+                                       this->panel_.LastPowerOnDelayMs());
   return true;
 }
 
 bool FirmwareApp::SolarElevationDue(uint32_t now_ms) const {
-  return this->solar_brightness_.enabled &&
+  return this->phase_ != Phase::kPanelFault && this->solar_brightness_.enabled &&
          (!this->solar_elevation_received_ ||
           DeadlineReached_(now_ms, this->next_solar_evaluation_ms_));
 }
 
 void FirmwareApp::SetSolarElevation(float elevation_degrees, uint32_t now_ms) {
+  if (this->phase_ == Phase::kPanelFault) return;
   this->solar_elevation_received_ = true;
   this->solar_elevation_degrees_ = elevation_degrees;
   if (!this->solar_brightness_.enabled)
@@ -233,7 +233,7 @@ void FirmwareApp::SetSolarBrightnessEnabled(bool enabled, uint32_t now_ms) {
 void FirmwareApp::SetSolarBrightnessEnabled_(
     bool enabled, uint32_t now_ms, bool publish_mode,
     bool persist_effective_brightness) {
-  if (enabled == this->solar_brightness_.enabled)
+  if (this->phase_ == Phase::kPanelFault || enabled == this->solar_brightness_.enabled)
     return;
 
   this->solar_brightness_.enabled = enabled;
@@ -258,6 +258,7 @@ void FirmwareApp::SetSolarBrightnessEnabled_(
 void FirmwareApp::SetSolarBrightnessLevels(float day_brightness,
                                            float night_brightness,
                                            uint32_t now_ms) {
+  if (this->phase_ == Phase::kPanelFault) return;
   const float day = ClampSolarBrightness_(day_brightness);
   const float night = ClampSolarBrightness_(night_brightness);
   if (day == this->solar_brightness_.day_brightness &&
@@ -296,18 +297,44 @@ void FirmwareApp::BeginRepowerWaiting_(uint32_t now_ms) {
                                       this->panel_.LastPowerOnDelayMs());
 }
 
+bool FirmwareApp::CheckPanelFault(uint32_t now_ms) {
+  if (this->phase_ == Phase::kPanelFault) return true;
+  if (!this->panel_.HasFault()) return false;
+
+  this->phase_ = Phase::kPanelFault;
+  this->logical_light_.on = false;
+  this->timing_ = {};
+  this->timing_wake_ = false;
+  this->ResetOverlayState_();
+  this->renderer_.HideBaseContent(now_ms);
+  this->renderer_.ReleaseOverlayResources();
+  this->ReconcileMicrophone_();
+  this->StopSound_();
+  return true;
+}
+
+bool FirmwareApp::SetPanelPower_(bool on, uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return false;
+  this->panel_.SetPower(on);
+  return !this->CheckPanelFault(now_ms);
+}
+
 void FirmwareApp::Tick(uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return;
   this->AdvanceTiming_(now_ms);
   switch (this->phase_) {
     case Phase::kOff:
+    case Phase::kPanelFault:
       return;
 
     case Phase::kWaitingInit:
       if (!ElapsedAtLeast_(now_ms, this->phase_started_ms_,
                            this->phase_delay_ms_))
         return;
-      if (!this->panel_.Initialize())
-        return;
+      {
+        const bool initialized = this->panel_.Initialize();
+        if (this->CheckPanelFault(now_ms) || !initialized) return;
+      }
       if (this->first_boot_pending_) {
         this->first_boot_pending_ = false;
         this->phase_ = Phase::kBootAnimation;
@@ -340,6 +367,7 @@ void FirmwareApp::Tick(uint32_t now_ms) {
         const FrameView frame = this->renderer_.RenderBootAnimation(elapsed_ms);
         if (frame.valid())
           this->panel_.Present(frame, false);
+        this->CheckPanelFault(now_ms);
         return;
       }
       this->phase_ = Phase::kRunning;
@@ -373,6 +401,7 @@ void FirmwareApp::AdvanceTiming_(uint32_t now_ms, bool announce_expiry) {
       this->timing_.phase = TimingPhase::kFinished;
       if (announce_expiry) {
         this->OpenTiming_(now_ms);
+        if (this->phase_ == Phase::kPanelFault) return;
         this->timer_alarm_started_ms_ = expired_at;
         this->timer_alarm_last_played_ms_ = now_ms;
         this->timer_alarm_active_ = now_ms - expired_at < 30000u;
@@ -449,7 +478,7 @@ void FirmwareApp::RenderRunning_(uint32_t now_ms) {
                       this->overlay_visible_duration_ms_)) {
     if (this->overlay_queue_size_ == 1) {
       this->RestoreOverlaySnapshot_(now_ms);
-      if (this->phase_ == Phase::kOff)
+      if (this->phase_ != Phase::kRunning)
         return;
     } else {
       this->PromoteOverlay_();
@@ -490,6 +519,7 @@ void FirmwareApp::RenderRunning_(uint32_t now_ms) {
       this->panel_.Present(frame, false);
     if (this->frame_metrics_ != nullptr)
       this->frame_metrics_->EndRegularFrame(rendered && frame.valid());
+    this->CheckPanelFault(now_ms);
     return;
   }
 
@@ -535,7 +565,7 @@ void FirmwareApp::RenderRunning_(uint32_t now_ms) {
                          this->panel_.Present(frame, !this->overlay_visible_);
   if (render_overlay && this->frame_metrics_ != nullptr)
     this->frame_metrics_->EndRegularFrame(rendered && frame.valid());
-  if (!render_overlay || !presented || this->overlay_visible_)
+  if (this->CheckPanelFault(now_ms) || !render_overlay || !presented || this->overlay_visible_)
     return;
 
   this->overlay_visible_ = true;
@@ -556,6 +586,7 @@ void FirmwareApp::RenderRunning_(uint32_t now_ms) {
 }
 
 void FirmwareApp::SetUserLight(LightState light, uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return;
   light.brightness = ClampBrightness_(light.brightness);
   const bool brightness_changed =
       light.brightness != this->logical_light_.brightness;
@@ -632,10 +663,10 @@ void FirmwareApp::ApplyUserLight_(LightState light, uint32_t now_ms,
     if (!overlay_sound_stopped)
       this->StopSound_();
     this->renderer_.HideBaseContent(now_ms);
-    this->panel_.SetPower(false);
+    if (!this->SetPanelPower_(false, now_ms)) return;
     this->phase_ = Phase::kOff;
   } else if (light.on && this->phase_ == Phase::kOff) {
-    this->panel_.SetPower(true);
+    if (!this->SetPanelPower_(true, now_ms)) return;
     this->BeginRepowerWaiting_(now_ms);
   } else {
     this->ReconcileMicrophone_();
@@ -727,6 +758,7 @@ void FirmwareApp::BrightnessButtonReleased(uint32_t edge_ms, uint32_t now_ms) {
 }
 
 void FirmwareApp::TogglePower(uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return;
   LightState next = this->logical_light_;
   // A temporarily woken panel is visibly on even when its saved logical state
   // is off. The power button must turn that presentation off, not convert the
@@ -760,6 +792,7 @@ void FirmwareApp::StepBrightness(uint32_t now_ms) {
 }
 
 void FirmwareApp::OpenTiming_(uint32_t now_ms, bool minimized) {
+  if (this->CheckPanelFault(now_ms)) return;
   if (this->timing_.minimized != minimized) {
     this->timing_.minimized = minimized;
     this->brightness_button_context_stale_ = this->brightness_button_pressed_;
@@ -771,7 +804,7 @@ void FirmwareApp::OpenTiming_(uint32_t now_ms, bool minimized) {
   this->timing_wake_ = !this->logical_light_.on;
   this->panel_.SetBrightness(this->logical_light_.brightness);
   if (this->phase_ == Phase::kOff) {
-    this->panel_.SetPower(true);
+    if (!this->SetPanelPower_(true, now_ms)) return;
     this->BeginRepowerWaiting_(now_ms);
   } else if (this->phase_ == Phase::kBootAnimation) {
     this->phase_ = Phase::kRunning;
@@ -803,6 +836,7 @@ void FirmwareApp::TimingShow(uint32_t now_ms) {
 }
 
 void FirmwareApp::StopwatchStart(uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return;
   this->StopTimerAlarm_();
   this->timing_ = {TimingKind::kStopwatch, TimingPhase::kRunning, 0, 0};
   this->timing_last_updated_ms_ = now_ms;
@@ -812,14 +846,14 @@ void FirmwareApp::StopwatchStart(uint32_t now_ms) {
 
 bool FirmwareApp::TimerStart(int32_t duration_seconds, uint32_t now_ms) {
   const uint32_t duration = TimerDurationMsFromSeconds(duration_seconds);
-  if (duration == 0)
+  if (duration == 0 || this->CheckPanelFault(now_ms))
     return false;
   this->StopTimerAlarm_();
   this->timing_ = {TimingKind::kTimer, TimingPhase::kRunning, duration, duration};
   this->timing_last_updated_ms_ = now_ms;
   ++this->timing_generation_;
   this->OpenTiming_(now_ms, true);
-  return true;
+  return this->phase_ != Phase::kPanelFault;
 }
 
 void FirmwareApp::TimingPause(uint32_t now_ms) {
@@ -856,13 +890,14 @@ void FirmwareApp::TimingStop(uint32_t now_ms) {
     this->base_render_requested_ = true;
   } else {
     this->renderer_.HideBaseContent(now_ms);
-    this->panel_.SetPower(false);
+    if (!this->SetPanelPower_(false, now_ms)) return;
     this->phase_ = Phase::kOff;
   }
   this->ReconcileMicrophone_();
 }
 
 void FirmwareApp::SelectDashboard(const std::string &dashboard_id) {
+  if (this->phase_ == Phase::kPanelFault) return;
   DashboardSelection resolved = this->selected_dashboard_;
   if (!this->renderer_.ResolveDashboard(dashboard_id, &resolved))
     return;
@@ -875,8 +910,8 @@ void FirmwareApp::SelectDashboard(const std::string &dashboard_id) {
 }
 
 bool FirmwareApp::BeginFirmwareUpdate(uint32_t now_ms) {
-  if (this->phase_ != Phase::kBootAnimation &&
-      this->phase_ != Phase::kRunning)
+  if (this->CheckPanelFault(now_ms) ||
+      (this->phase_ != Phase::kBootAnimation && this->phase_ != Phase::kRunning))
     return false;
 
   this->renderer_.HideBaseContent(now_ms);
@@ -885,7 +920,8 @@ bool FirmwareApp::BeginFirmwareUpdate(uint32_t now_ms) {
   // presentation fails. Rebuild both the base and any active overlay next.
   this->base_render_requested_ = true;
   this->RequestVisibleRender_();
-  return frame.valid() && this->panel_.Present(frame, true);
+  const bool presented = frame.valid() && this->panel_.Present(frame, true);
+  return !this->CheckPanelFault(now_ms) && presented;
 }
 
 bool FirmwareApp::Notify(NotificationRequest request, uint32_t now_ms) {
@@ -911,8 +947,9 @@ bool FirmwareApp::React(Reaction reaction, uint32_t now_ms) {
 }
 
 bool FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return false;
   this->AdvanceTiming_(now_ms);
-  if (this->timing_.phase == TimingPhase::kFinished ||
+  if (this->phase_ == Phase::kPanelFault || this->timing_.phase == TimingPhase::kFinished ||
       this->overlay_queue_size_ == kOverlayQueueCapacity)
     return false;
 
@@ -931,11 +968,11 @@ bool FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
 
   if (!this->logical_light_.on && !this->timing_wake_) {
     this->panel_.SetBrightness(1.0f);
-    this->panel_.SetPower(true);
+    if (!this->SetPanelPower_(true, now_ms)) return false;
     this->BeginRepowerWaiting_(now_ms);
   } else if (this->phase_ == Phase::kOff) {
     this->panel_.SetBrightness(this->logical_light_.brightness);
-    this->panel_.SetPower(true);
+    if (!this->SetPanelPower_(true, now_ms)) return false;
     this->BeginRepowerWaiting_(now_ms);
   }
   return true;
@@ -1051,10 +1088,10 @@ void FirmwareApp::RestoreOverlaySnapshot_(uint32_t now_ms) {
     if (!overlay_sound_stopped && this->sound_owner_ != SoundOwner::kTimer)
       this->StopSound_();
     this->renderer_.HideBaseContent(now_ms);
-    this->panel_.SetPower(false);
+    if (!this->SetPanelPower_(false, now_ms)) return;
     this->phase_ = Phase::kOff;
   } else {
-    this->panel_.SetPower(true);
+    if (!this->SetPanelPower_(true, now_ms)) return;
     this->base_render_requested_ = true;
   }
   this->ReconcileMicrophone_();

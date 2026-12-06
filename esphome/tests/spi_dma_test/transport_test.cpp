@@ -20,7 +20,8 @@ std::vector<spi_transaction_t> descriptors;
 std::vector<uint8_t> bytes;
 void (*callback)(spi_transaction_t *) = nullptr;
 int cs = 1, fail = -1, attempts = 0, frees = 0;
-bool gpio_fail = false, wrong_result = false;
+int gpio_fail_level = -1;
+bool wrong_result = false, transmit_fail = false;
 const TaskHandle_t main_task = reinterpret_cast<void *>(1);
 const TaskHandle_t worker_task = reinterpret_cast<void *>(2);
 TaskHandle_t task = main_task;
@@ -40,7 +41,7 @@ void complete() {
 }
 void reset() {
   assert(queue.empty()); descriptors.clear(); bytes.clear();
-  cs = 1; fail = -1; attempts = frees = 0; gpio_fail = wrong_result = false;
+  cs = 1; fail = gpio_fail_level = -1; attempts = frees = 0; wrong_result = transmit_fail = false;
   task = main_task;
   now_ms = 100; rail = pending_duty = extra_wait_ms = 0;
   power_gpio_latch = -1;
@@ -60,12 +61,12 @@ void esp_restart() { throw std::runtime_error("restart"); }
 void heap_caps_free(void *p) { assert(fake::queue.empty()); if (p) ++fake::frees; free(p); }
 esp_err_t gpio_set_level(int pin, int level) {
   if (pin == 22) {
-    assert(level == 0 && fake::queue.empty());
+    assert(level == 0);
     fake::power_gpio_latch = level;
     return ESP_OK;
   }
   assert(pin == 26);
-  if (level == 1 && fake::gpio_fail) { fake::gpio_fail = false; return ESP_FAIL; }
+  if (level == fake::gpio_fail_level) { fake::gpio_fail_level = -1; return ESP_FAIL; }
   fake::cs = level; return ESP_OK;
 }
 void esp_rom_gpio_connect_out_signal(uint32_t pin, uint32_t signal, bool invert, bool oen_invert) {
@@ -162,6 +163,7 @@ esp_err_t spi_device_get_trans_result(spi_device_handle_t, spi_transaction_t **o
 }
 esp_err_t spi_device_transmit(spi_device_handle_t, spi_transaction_t *p) {
   assert(fake::queue.empty() && fake::cs == 0);
+  if (fake::transmit_fail) return ESP_FAIL;
   fake::callback(p); return ESP_OK;
 }
 void configure_panel(Pixoo64Panel &panel) {
@@ -202,7 +204,7 @@ void layout_busy_and_forced() {
   std::vector<uint8_t> saved(base, base+12293);
   std::fill(f.frame.begin(), f.frame.end(), 99);
   assert(!f.panel.Present(f.view(), false)); assert(std::equal(saved.begin(), saved.end(), base));
-  assert(f.panel.GetTransportCounters().busy_drops == 1);
+  assert(f.panel.GetTransportCounters().busy_drops == 1 && !f.panel.HasFault());
   assert(f.panel.GetTransportCounters().completed_frames == 0);
   fake::task = reinterpret_cast<void *>(1); assert(!f.panel.Present(f.view(), true)); f.panel.SetPower(false);
   assert(fake::queue.size() == 5 && fake::rail == 65536); fake::task = fake::worker_task;
@@ -223,8 +225,13 @@ void partial_failures() {
     assert(fake::queue.empty() && fake::cs == 1 && fake::attempts == i+1);
     assert(f.panel.GetTransportCounters().completed_frames == 0);
     assert(f.panel.GetTransportCounters().busy_drops == 0);
-    fake::fail = -1; assert(f.panel.Present(f.view(), false));
-    assert(f.panel.Initialize()); assert(fake::queue.empty());
+    assert(f.panel.HasFault() && fake::rail == 0);
+    fake::fail = -1;
+    f.panel.SetPower(true);
+    assert(!f.panel.Present(f.view(), false) && !f.panel.Initialize());
+    assert(fake::rail == 0 && fake::attempts == i+1);
+    f.panel.WorkerShutdown();
+    assert(f.panel.teardown() && f.panel.HasFault() && fake::frees == 3);
   }
 }
 void shutdown_and_failures() {
@@ -237,18 +244,31 @@ void shutdown_and_failures() {
   }
   {
     Fixture f; assert(f.panel.Present(f.view(), false));
-    for (int i=0; i<4; ++i) fake::complete(); fake::gpio_fail = true; fake::complete();
+    for (int i=0; i<4; ++i) fake::complete(); fake::gpio_fail_level = 1; fake::complete();
     f.panel.WorkerLoop(); assert(fake::queue.empty() && fake::cs == 1 && fake::rail == 0);
-    assert(f.panel.GetTransportCounters().completed_frames == 0);
+    assert(f.panel.GetTransportCounters().completed_frames == 0 && f.panel.HasFault());
+    f.panel.SetPower(true);
+    assert(fake::rail == 0 && !f.panel.Present(f.view(), true));
     fake::task = reinterpret_cast<void *>(1); f.panel.loop(); assert(f.panel.is_failed());
   }
   {
     Fixture f; assert(f.panel.Present(f.view(), false)); fake::complete(); fake::wrong_result = true;
     bool restarted = false; try { f.panel.WorkerLoop(); } catch (const std::runtime_error &) { restarted = true; }
-    assert(restarted && fake::frees == 0); fake::wrong_result = false; f.panel.WorkerShutdown();
+    assert(restarted && fake::rail == 0 && fake::frees == 0);
+    fake::wrong_result = false; f.panel.WorkerShutdown();
   }
   {
-    Fixture f; fake::gpio_fail = true; assert(!f.panel.Initialize()); assert(fake::rail == 0);
+    Fixture f; fake::gpio_fail_level = 0;
+    assert(!f.panel.Present(f.view(), false) && f.panel.HasFault());
+    assert(fake::rail == 0 && fake::cs == 1 && fake::attempts == 0);
+  }
+  for (const bool transmit_fail : {false, true}) {
+    Fixture f;
+    fake::gpio_fail_level = transmit_fail ? -1 : 1;
+    fake::transmit_fail = transmit_fail;
+    assert(!f.panel.Initialize() && f.panel.HasFault() && fake::rail == 0);
+    f.panel.SetPower(true);
+    assert(fake::rail == 0 && !f.panel.Initialize());
     fake::task = reinterpret_cast<void *>(1); f.panel.loop(); assert(f.panel.is_failed());
   }
 }
@@ -292,7 +312,10 @@ void power_failures() {
       panel.SetPower(failure != PowerFailure::stop_low);
       assert(!panel.Initialize());
     }
-    assert(rail == 0 && power_gpio_routed && panel.LastPowerOnDelayMs() == 0);
+    assert(panel.HasFault() && rail == 0 && power_gpio_routed && panel.LastPowerOnDelayMs() == 0);
+    power_failure = PowerFailure::none;
+    panel.SetPower(true);
+    assert(rail == 0 && !panel.Initialize());
     assert(high_latches.size() == (failure == PowerFailure::stop_low ? 1 : 0));
     task = main_task;
     panel.loop();

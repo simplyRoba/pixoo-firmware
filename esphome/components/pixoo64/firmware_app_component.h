@@ -144,6 +144,7 @@ class FirmwareAppComponent final : public PollingComponent,
   void RefreshSolarElevation_(uint32_t now_ms, bool force);
   bool Submit_(WorkerCommand command, uint32_t *sequence = nullptr);
   void DrainOutputs_(bool allow_reboot = true);
+  bool ReportPanelFault_();
   void StopWorker_();
   void PublishFrameMetrics_();
 
@@ -182,6 +183,7 @@ class FirmwareAppComponent final : public PollingComponent,
   bool pending_elevation_{false};
   bool pending_reboot_{false};
   bool pending_factory_reset_{false};
+  bool panel_fault_reported_{false};
   bool stopping_{false};
   bool started_{false};
 };

@@ -60,6 +60,7 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   uint32_t LastPowerOnDelayMs() const override {
     return this->OnOwnerTask_() ? this->last_power_on_delay_ms_ : 0;
   }
+  bool HasFault() const override { return this->fault_latched_.load(std::memory_order_acquire); }
   bool Initialize() override;
   void SetBrightness(float brightness) override;
   bool Present(pixoo::FrameView frame, bool force) override;
@@ -92,7 +93,7 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   [[noreturn]] void transport_fatal_();
   std::atomic<TaskHandle_t> owner_task_{nullptr};
   std::atomic<bool> resources_released_{true};
-  std::atomic<bool> worker_failed_{false};
+  std::atomic<bool> fault_latched_{false};
   spi_transaction_t *transactions_{nullptr};
   size_t queued_{0};
   size_t reaped_{0};
@@ -114,7 +115,7 @@ class Pixoo64Panel final : public Component, public pixoo::PanelPort {
   bool setup_power_rail_();
   void release_power_rail_();
   bool set_power_rail_(bool on);
-  void fail_power_rail_(const char *operation, esp_err_t error);
+  void LatchFault_(const char *operation, esp_err_t error);
   bool set_cs_inactive_();
   bool soft_start_rail_();
 

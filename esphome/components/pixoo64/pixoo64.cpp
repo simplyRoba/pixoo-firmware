@@ -71,7 +71,7 @@ void Pixoo64Panel::FailSetup_(const char *operation, esp_err_t error) {
   LogIdfFailure(operation, error);
   this->lifecycle_state_ = LifecycleState::kFailed;
   this->ReleaseResources_();
-  this->worker_failed_.store(true, std::memory_order_release);
+  this->fault_latched_.store(true, std::memory_order_release);
 }
 
 void Pixoo64Panel::StopOperations_() {
@@ -169,15 +169,11 @@ void Pixoo64Panel::release_transfer_buffers_() {
 }
 
 void Pixoo64Panel::setup() {
-  if (this->power_pin_ != kPanelPowerPin) {
-    LogIdfFailure("validate panel power GPIO", ESP_ERR_INVALID_ARG);
-    this->mark_failed();
-    return;
-  }
   const esp_err_t error = this->drive_power_gpio_low_();
-  this->power_gpio_ready_ = error == ESP_OK;
+  this->power_gpio_ready_ = error == ESP_OK && this->power_pin_ == kPanelPowerPin;
   if (!this->power_gpio_ready_) {
-    LogIdfFailure("drive panel power GPIO low", error);
+    LogIdfFailure("prepare panel power GPIO low", error == ESP_OK ? ESP_ERR_INVALID_ARG : error);
+    this->fault_latched_.store(true, std::memory_order_release);
     this->mark_failed();
   }
 }
@@ -280,12 +276,11 @@ bool Pixoo64Panel::WorkerSetup() {
 }
 
 void Pixoo64Panel::loop() {
-  if (this->worker_failed_.load(std::memory_order_acquire) && !this->is_failed()) this->mark_failed();
+  if (this->HasFault() && !this->is_failed()) this->mark_failed();
 }
 void Pixoo64Panel::WorkerLoop() {
-  if (!this->OnOwnerTask_()) return;
-  this->reap_frame_(false);
-  if (this->IsOperational_() && this->uart_driver_installed_) this->poll_panel_uart_();
+  if (!this->OnOwnerTask_() || !this->IsOperational_()) return;
+  if (this->reap_frame_(false) && this->uart_driver_installed_) this->poll_panel_uart_();
 }
 void Pixoo64Panel::on_shutdown() {}
 bool Pixoo64Panel::teardown() { return this->resources_released_.load(std::memory_order_acquire); }
@@ -345,12 +340,13 @@ bool Pixoo64Panel::Initialize() {
   const uint8_t init_payload[] = {0x00};
   const uint8_t white_balance_payload[] = {56, 56, 56};
   if (!this->send_control_transaction_(pixoo::Cmd::kInit, init_payload,
-                                       sizeof(init_payload)))
-    return false;
-  if (!this->send_control_transaction_(pixoo::Cmd::kWhiteBalance,
+                                       sizeof(init_payload)) ||
+      !this->send_control_transaction_(pixoo::Cmd::kWhiteBalance,
                                        white_balance_payload,
-                                       sizeof(white_balance_payload)))
+                                       sizeof(white_balance_payload))) {
+    if (!this->HasFault()) this->LatchFault_("initialize panel transport", ESP_FAIL);
     return false;
+  }
   this->output_.Reset();
   ESP_LOGI(TAG, "panel initialized");
   return true;
@@ -390,17 +386,16 @@ bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
                                this->full_transaction_size_);
   const size_t continuation_size = pixoo::EncodeContinuationTo(
       transaction_size, true, this->continuation_, this->continuation_size_);
-  const bool presented =
-      transaction_size == this->full_transaction_size_ &&
-      continuation_size == this->continuation_size_ && this->queue_frame_() &&
-      (!force || this->reap_frame_(true));
-  if (!presented)
-    this->output_.Reset();
-  return presented;
+  if (transaction_size != this->full_transaction_size_ ||
+      continuation_size != this->continuation_size_) {
+    this->LatchFault_("encode panel frame", ESP_FAIL);
+    return false;
+  }
+  return this->queue_frame_() && (!force || this->reap_frame_(true));
 }
 
 esp_err_t Pixoo64Panel::drive_power_gpio_low_() {
-  const auto pin = static_cast<gpio_num_t>(this->power_pin_);
+  const auto pin = static_cast<gpio_num_t>(kPanelPowerPin);
   const esp_err_t error = gpio_set_level(pin, 0);
   if (error != ESP_OK) return error;
   esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
@@ -475,11 +470,11 @@ bool Pixoo64Panel::set_power_rail_(bool on) {
   if (!this->power_channel_configured_) return false;
   const esp_err_t error = ledc_stop(kPowerSpeed, kPowerChannel, on ? 1 : 0);
   if (error == ESP_OK) return true;
-  this->fail_power_rail_("latch panel power channel", error);
+  this->LatchFault_("latch panel power channel", error);
   return false;
 }
 
-void Pixoo64Panel::fail_power_rail_(const char *operation, esp_err_t error) {
+void Pixoo64Panel::LatchFault_(const char *operation, esp_err_t error) {
   LogIdfFailure(operation, error);
   const esp_err_t low_error = this->drive_power_gpio_low_();
   if (low_error != ESP_OK) {
@@ -489,8 +484,10 @@ void Pixoo64Panel::fail_power_rail_(const char *operation, esp_err_t error) {
   }
   this->power_on_ = false;
   this->last_power_on_delay_ms_ = 0;
+  this->power_channel_configured_ = false;
   this->lifecycle_state_ = LifecycleState::kFailed;
-  this->worker_failed_.store(true, std::memory_order_release);
+  this->output_.Reset();
+  this->fault_latched_.store(true, std::memory_order_release);
 }
 
 bool Pixoo64Panel::set_cs_inactive_() {
@@ -527,7 +524,7 @@ bool Pixoo64Panel::soft_start_rail_() {
     esp_err_t error = ledc_set_duty(kPowerSpeed, kPowerChannel, duty);
     if (error == ESP_OK) error = ledc_update_duty(kPowerSpeed, kPowerChannel);
     if (error != ESP_OK) {
-      this->fail_power_rail_("step panel power ramp", error);
+      this->LatchFault_("step panel power ramp", error);
       return false;
     }
   }
@@ -559,6 +556,7 @@ void IRAM_ATTR Pixoo64Panel::spi_post_callback_(spi_transaction_t *transaction) 
 }
 
 [[noreturn]] void Pixoo64Panel::transport_fatal_() {
+  this->drive_power_gpio_low_();
   ESP_LOGE(TAG, "panel SPI ownership lost; restarting");
   esp_restart();
   std::abort();
@@ -576,12 +574,8 @@ bool Pixoo64Panel::reap_frame_(bool wait) {
   if (this->queued_ == 5) {
     this->queued_ = this->reaped_ = 0;
     if (this->completion_gpio_error_ != ESP_OK) {
+      this->LatchFault_("release panel SPI CS after DMA", this->completion_gpio_error_);
       this->set_cs_inactive_();
-      this->power_on_ = false;
-      this->set_power_rail_(false);
-      this->output_.Reset();
-      this->lifecycle_state_ = LifecycleState::kFailed;
-      this->worker_failed_.store(true, std::memory_order_release);
       return false;
     }
     ++this->transport_counters_.completed_frames;
@@ -597,13 +591,8 @@ bool Pixoo64Panel::queue_frame_() {
   this->completion_gpio_error_ = ESP_OK;
   const esp_err_t select_error = gpio_set_level(static_cast<gpio_num_t>(this->spi_cs_pin_), 0);
   if (select_error != ESP_OK) {
-    LogIdfFailure("assert panel SPI CS", select_error);
-    if (!this->set_cs_inactive_()) {
-      this->power_on_ = false;
-      this->set_power_rail_(false);
-      this->lifecycle_state_ = LifecycleState::kFailed;
-      this->worker_failed_.store(true, std::memory_order_release);
-    }
+    this->LatchFault_("assert panel SPI CS", select_error);
+    this->set_cs_inactive_();
     return false;
   }
   for (size_t i = 0; i < 5; ++i) {
@@ -615,16 +604,10 @@ bool Pixoo64Panel::queue_frame_() {
     transaction.user = i == 4 ? this : nullptr;
     const esp_err_t error = spi_device_queue_trans(this->panel_spi_, &transaction, 0);
     if (error != ESP_OK) {
-      LogIdfFailure("queue panel SPI bytes", error);
+      this->LatchFault_("queue panel SPI bytes", error);
       this->reap_frame_(true);
       this->queued_ = this->reaped_ = 0;
-      if (!this->set_cs_inactive_()) {
-        this->power_on_ = false;
-        this->set_power_rail_(false);
-        this->lifecycle_state_ = LifecycleState::kFailed;
-        this->worker_failed_.store(true, std::memory_order_release);
-      }
-      this->output_.Reset();
+      this->set_cs_inactive_();
       return false;
     }
     ++this->queued_;
@@ -661,28 +644,14 @@ bool Pixoo64Panel::send_transaction_(const uint8_t *frame, size_t frame_size,
   const esp_err_t select_error =
       gpio_set_level(static_cast<gpio_num_t>(this->spi_cs_pin_), 0);
   if (select_error != ESP_OK) {
-    LogIdfFailure("assert panel SPI CS", select_error);
+    this->LatchFault_("assert panel SPI CS", select_error);
     this->set_cs_inactive_();
-    this->power_on_ = false;
-    this->set_power_rail_(false);
-    this->output_.Reset();
-    this->lifecycle_state_ = LifecycleState::kFailed;
-    this->worker_failed_.store(true, std::memory_order_release);
     return false;
   }
   const bool sent = this->send_bytes_(frame, frame_size) &&
                     (continuation_size == 0 ||
                      this->send_bytes_(continuation, continuation_size));
   const bool deselected = this->set_cs_inactive_();
-  if (!sent)
-    ESP_LOGW(TAG, "panel SPI transfer failed");
-  if (!deselected) {
-    this->power_on_ = false;
-    this->set_power_rail_(false);
-    this->output_.Reset();
-    this->lifecycle_state_ = LifecycleState::kFailed;
-    this->worker_failed_.store(true, std::memory_order_release);
-  }
   return sent && deselected;
 }
 

@@ -64,6 +64,7 @@ struct WorkerState {
   uint32_t metrics_generation{0};
   uint32_t update_completed_sequence{0};
   bool update_succeeded{false};
+  bool panel_fault{false};
   bool solar_enabled{false};
   bool solar_due{false};
 };

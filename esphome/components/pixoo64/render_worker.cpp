@@ -203,7 +203,8 @@ void RenderWorker::Run_() {
   task_ = xTaskGetCurrentTaskHandle();
   portEXIT_CRITICAL(&lock_);
   bool started = false;
-  if (!stop_requested_.load(std::memory_order_acquire) && panel_.WorkerSetup()) {
+  if (!stop_requested_.load(std::memory_order_acquire) &&
+      (panel_.WorkerSetup() || panel_.HasFault())) {
     void *memory = heap_caps_malloc(sizeof(pixoo::OverlayQueueStorage), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!memory) memory = heap_caps_malloc(sizeof(pixoo::OverlayQueueStorage), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (memory) {
@@ -242,6 +243,7 @@ void RenderWorker::Run_() {
         update_pending_.store(false, std::memory_order_release);
         const bool succeeded = app_->BeginFirmwareUpdate(millis());
         update_paused_ = true;
+        PublishState_(millis());
         portENTER_CRITICAL(&lock_);
         state_.update_completed_sequence = ticket;
         state_.update_succeeded = succeeded;
@@ -250,8 +252,8 @@ void RenderWorker::Run_() {
       const uint32_t now = millis();
       if (now - last_tick >= kServiceIntervalMs) {
         last_tick = now;
-        if (!update_paused_) app_->Tick(now);
         panel_.WorkerLoop();
+        if (!app_->CheckPanelFault(now) && !update_paused_) app_->Tick(now);
         PublishState_(millis());
       }
       if (!stop_requested_.load(std::memory_order_acquire)) {
@@ -286,6 +288,13 @@ void RenderWorker::Run_() {
 void RenderWorker::Apply_(WorkerCommand &c) {
   applied_sequence_ = c.sequence;
   const uint32_t t = millis();
+  // Preserve reboot and the long-press factory reset even when panel commands
+  // no longer have an effect.
+  if (app_->CheckPanelFault(t) && c.kind != WorkerCommandKind::kReboot &&
+      c.kind != WorkerCommandKind::kPowerPressed && c.kind != WorkerCommandKind::kPowerReleased) {
+    PublishState_(millis());
+    return;
+  }
   switch (c.kind) {
     case WorkerCommandKind::kDashboard: app_->SelectDashboard(c.dashboard); break;
     case WorkerCommandKind::kLight: app_->SetUserLight(c.light, t); break;
@@ -332,6 +341,7 @@ void RenderWorker::PublishState_(uint32_t now_ms) {
   state_.timing = timing;
   state_.solar_enabled = solar_enabled;
   state_.solar_due = solar_due;
+  state_.panel_fault = app_->phase() == pixoo::FirmwareApp::Phase::kPanelFault;
   state_.processed_sequence = applied_sequence_;
   if (closed) { state_.metrics = snapshot; ++state_.metrics_generation; }
   portEXIT_CRITICAL(&lock_);

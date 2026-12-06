@@ -105,7 +105,7 @@ From the repository root, build, upload over the network, and follow the reboote
 .venv/bin/esphome run esphome/pixoo64.yaml --device pixoo64.local
 ```
 
-If mDNS does not resolve `pixoo64.local`, replace it with the device's IPv4 address. Confirm that the upload reaches 100%, the device reboots, and logs reconnect before treating the update as complete. The display renders a firmware-update message when the OTA writer starts. Do not interrupt power during the upload.
+If mDNS does not resolve `pixoo64.local`, replace it with the device's IPv4 address. Confirm that the upload reaches 100%, the device reboots, and logs reconnect before treating the update as complete. An operational display renders a firmware-update message when the OTA writer starts. Do not interrupt power during the upload.
 
 Use the generated OTA application image only through ESPHome's network upload; do not write it at UART offset `0x0`. A failed update that does not return to the network may require the restore procedure below.
 
@@ -137,6 +137,7 @@ The configured serial logger uses 115200 baud. The USB-C connector itself does n
 - **Configuration/build fails:** follow the clean-environment and production-build steps in [CONTRIBUTING.md](../CONTRIBUTING.md).
 - **No Wi-Fi connection:** join `Pixoo64 Setup` with your configured fallback password and submit new station credentials through the captive portal.
 - **Resets under load:** use a suitable USB-C power supply and check the panel power connections. The production configuration limits Wi-Fi transmit power because full power caused brownouts on the documented mainboard.
+- **Logs report `Panel fault: display disabled until reboot`:** the firmware has shut off the LEDs and stopped dashboard and microphone activity. Power and dashboard controls cannot restore the display. Use the `reboot` API action; if the same error returns, disconnect power and check the power supply and panel connections before trying again.
 - **Weather is unavailable:** check location, Wi-Fi, and the external weather service. The weather dashboard requests fresh data while preparing or visible.
 - **Solar Brightness does not change:** verify SNTP time has synchronized and Latitude and Longitude are valid. This is a solar schedule, not a response to room lighting.
 - **Now-playing shows unconfigured:** invoke `now_playing_configure` with a valid `media_player.*` entity and the Home Assistant HTTP base URL to use for relative artwork references.

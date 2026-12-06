@@ -53,13 +53,17 @@ struct RecordingPanel final : PanelPort {
     ++power_calls;
     last_power_on_delay_ms = on && !power_on ? power_on_delay_ms : 0;
     power_on = on;
+    if (fault_on_power) Fail();
   }
+  void Fail() { fault = true; power_on = false; }
+  bool HasFault() const override { return fault; }
   uint32_t LastPowerOnDelayMs() const override {
     return last_power_on_delay_ms;
   }
   bool Initialize() override {
     events->push_back("initialize");
     ++initialize_calls;
+    if (fault_on_initialize) { Fail(); return false; }
     if (initialize_result_index < initialize_results.size())
       return initialize_results[initialize_result_index++];
     return true;
@@ -72,6 +76,7 @@ struct RecordingPanel final : PanelPort {
     events->push_back(std::string(force ? "present:force:" : "present:normal:") +
                       TokenName(frame));
     received_tokens.push_back(TokenName(frame));
+    if (fault_on_present) { Fail(); return false; }
     if (present_result_index < present_results.size())
       return present_results[present_result_index++];
     return true;
@@ -88,6 +93,10 @@ struct RecordingPanel final : PanelPort {
   uint32_t power_on_delay_ms{0};
   uint32_t last_power_on_delay_ms{0};
   bool power_on{false};
+  bool fault{false};
+  bool fault_on_power{false};
+  bool fault_on_initialize{false};
+  bool fault_on_present{false};
 };
 
 struct RecordingRenderer final : RenderPort {
@@ -312,6 +321,70 @@ void AssertLight(const LightState &actual, bool on, float brightness) {
 }
 
 }  // namespace
+
+static void test_panel_fault_during_power_or_initialization_is_not_retried() {
+  for (const bool during_power : {false, true}) {
+    std::vector<std::string> events;
+    RecordingPanel panel(&events);
+    RecordingRenderer renderer(&events);
+    FirmwareApp app(panel, renderer, nullptr, nullptr, nullptr, {0, 0, 0});
+    panel.fault_on_power = during_power;
+    panel.fault_on_initialize = !during_power;
+    TEST_ASSERT_TRUE(app.Start(0, {true, 0.5f}, "text"));
+    app.Tick(0);
+    TEST_ASSERT_TRUE(app.phase() == FirmwareApp::Phase::kPanelFault);
+    TEST_ASSERT_FALSE(panel.power_on);
+    app.Tick(5);
+    app.Start(10, {true, 0.5f}, "text");
+    app.Tick(10);
+    TEST_ASSERT_EQUAL_INT(during_power ? 0 : 1, panel.initialize_calls);
+    TEST_ASSERT_EQUAL_INT(1, panel.power_calls);
+    TEST_ASSERT_TRUE(panel.received_tokens.empty());
+  }
+}
+
+static void test_panel_busy_retries_but_fault_disables_content_and_controls() {
+  std::vector<std::string> events;
+  RecordingPanel panel(&events);
+  RecordingRenderer renderer(&events);
+  RecordingSound sound(&events);
+  RecordingMicrophone microphone(&events);
+  RecordingSystem system(&events);
+  FirmwareApp app(panel, renderer, &sound, &microphone, nullptr, {0, 0, 0}, &system);
+  StartRunning(&app);
+  app.SelectDashboard("equalizer");
+  panel.present_results = {false, true};
+  app.Tick(33);
+  TEST_ASSERT_TRUE(app.phase() == FirmwareApp::Phase::kRunning);
+  TEST_ASSERT_TRUE(panel.power_on && microphone.calls.back());
+  app.Tick(66);
+  TEST_ASSERT_EQUAL_UINT(3, panel.received_tokens.size());
+  TEST_ASSERT_TRUE(app.Notify(Request("active", 5000), 67));
+  TEST_ASSERT_TRUE(app.Notify(Request("queued", 5000), 67));
+  panel.fault_on_present = true;
+  app.Tick(67);
+  TEST_ASSERT_TRUE(app.phase() == FirmwareApp::Phase::kPanelFault);
+  TEST_ASSERT_FALSE(panel.power_on || microphone.calls.back() || app.logical_light().on);
+  TEST_ASSERT_EQUAL_UINT(0, app.overlay_queue_size());
+  TEST_ASSERT_EQUAL_INT(2, renderer.hide_base_calls);
+  TEST_ASSERT_EQUAL_INT(1, renderer.release_overlay_calls);
+
+  const auto count = events.size();
+  app.SetUserLight({true, 1.0f}, 68);
+  app.TogglePower(68);
+  app.SelectDashboard("weather");
+  TEST_ASSERT_FALSE(app.TimerStart(1, 68));
+  TEST_ASSERT_FALSE(app.React(Reaction::kLaughing, 68));
+  TEST_ASSERT_FALSE(app.BeginFirmwareUpdate(68));
+  app.Tick(9999);
+  TEST_ASSERT_EQUAL_UINT(count, events.size());
+  TEST_ASSERT_TRUE(app.phase() == FirmwareApp::Phase::kPanelFault);
+  app.Reboot();
+  app.PowerButtonPressed(10000);
+  app.PowerButtonReleased(20000);
+  TEST_ASSERT_EQUAL_INT(1, system.reboot_calls);
+  TEST_ASSERT_EQUAL_INT(1, system.factory_reset_calls);
+}
 
 static void test_notification_duration_seconds_convert_to_milliseconds() {
   TEST_ASSERT_EQUAL_UINT32(4000, NotificationDurationMsFromSeconds(0));
@@ -3481,6 +3554,8 @@ int main(int, char **) {
   RUN_TEST(test_frame_output_reset_allows_first_frame_again);
   RUN_TEST(test_frame_output_resends_unchanged_after_interval);
   RUN_TEST(test_frame_output_blanks_once_while_off);
+  RUN_TEST(test_panel_fault_during_power_or_initialization_is_not_retried);
+  RUN_TEST(test_panel_busy_retries_but_fault_disables_content_and_controls);
   RUN_TEST(test_notification_duration_seconds_convert_to_milliseconds);
   RUN_TEST(test_timer_seconds_reject_invalid_duration);
   RUN_TEST(test_timezone_catalog_maps_labels_to_posix_with_valid_default);

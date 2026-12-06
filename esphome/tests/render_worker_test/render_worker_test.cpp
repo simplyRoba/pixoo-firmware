@@ -43,6 +43,10 @@ struct Probe {
   std::mutex mutex;
   std::condition_variable cv;
   bool setup_ok = true;
+  bool setup_fault = false;
+  bool inject_service_fault = false;
+  bool busy = false;
+  int power_on_calls = 0;
   bool resolve_ok = true;
   bool block = false;
   bool entered = false;
@@ -448,7 +452,82 @@ void test_reboot_control_during_update() {
   join_tasks();
 }
 
+void test_panel_fault_bridge_and_reboot() {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker);
+    int presents;
+    {
+      std::lock_guard<std::mutex> lock(p.mutex);
+      p.busy = true;
+      presents = p.present;
+    }
+    WorkerCommand dashboard; dashboard.kind = WorkerCommandKind::kDashboard;
+    dashboard.dashboard = "mic"; dashboard.sequence = 1;
+    submit(worker, std::move(dashboard));
+    wait_for([&] { return p.present > presents && p.dashboard == "mic"; });
+    assert(!worker.State().panel_fault);
+    std::vector<WorkerOutput> outputs; drain(worker, outputs);
+    assert(std::any_of(outputs.begin(), outputs.end(), [](const auto &out) {
+      return out.kind == WorkerOutputKind::kMicrophoneEnabled && out.flag;
+    }));
+    { std::lock_guard<std::mutex> lock(p.mutex); p.busy = false; }
+    assert(worker.RequestFirmwareUpdate(42));
+    poll([&] { return worker.State().update_completed_sequence == 42; });
+    assert(worker.State().update_succeeded);
+    WorkerCommand light; light.kind = WorkerCommandKind::kLight;
+    light.light = {true, 1.0f}; light.sequence = 2;
+    submit(worker, std::move(light));
+    WorkerCommand timer; timer.kind = WorkerCommandKind::kTimerStart;
+    timer.integer = 1; timer.sequence = 3;
+    submit(worker, std::move(timer));
+    {
+      std::lock_guard<std::mutex> lock(p.mutex);
+      p.inject_service_fault = true;
+      presents = p.present;
+    }
+    poll([&] { return worker.State().panel_fault; });
+    assert(worker.State().processed_sequence == 1);
+    outputs.clear(); drain(worker, outputs);
+    assert(std::any_of(outputs.begin(), outputs.end(), [](const auto &out) {
+      return out.kind == WorkerOutputKind::kMicrophoneEnabled && !out.flag;
+    }));
+    worker.ResumeFirmwareUpdate();
+    processed(worker, 3);
+    assert(worker.State().panel_fault && !worker.State().timing.active());
+    assert(worker.RequestFirmwareUpdate(43));
+    poll([&] { return worker.State().update_completed_sequence == 43; });
+    assert(!worker.State().update_succeeded);
+    { std::lock_guard<std::mutex> lock(p.mutex);
+      assert(p.present == presents && p.power_on_calls == 1 && p.released);
+    }
+    assert(worker.RequestReboot());
+    poll([&] {
+      WorkerOutput output;
+      while (worker.ReadOutput(&output)) if (output.kind == WorkerOutputKind::kReboot) return true;
+      return false;
+    });
+    worker.RequestStop();
+    poll([&] { return worker.IsStopped(); });
+  }
+  join_tasks();
+  assert(p.shutdown == 1);
+}
+
 void test_start_failure() {
+  {
+    Probe p; probe = &p; p.setup_ok = false; p.setup_fault = true;
+    Renderer renderer; Pixoo64Panel panel;
+    {
+      RenderWorker worker(panel, renderer, 0);
+      assert(worker.Start({}, "default", {}));
+      assert(worker.State().panel_fault && worker.RequestReboot());
+      worker.RequestStop();
+    }
+    join_tasks();
+    assert(p.setup == 1 && p.shutdown == 1 && p.power_on_calls == 0);
+  }
   {
     Probe p; probe = &p; Renderer renderer; Pixoo64Panel panel;
     fail_spiram_allocation = true;
@@ -511,16 +590,16 @@ void Pixoo64Panel::on_shutdown() { assert(!current_task); }
 bool Pixoo64Panel::teardown() { assert(!current_task); return true; }
 void Pixoo64Panel::on_powerdown() { assert(!current_task); }
 void Pixoo64Panel::dump_config() { assert(!current_task); }
-bool Pixoo64Panel::WorkerSetup() { worker_only(); probe->owner = xTaskGetCurrentTaskHandle(); owner_task_.store(probe->owner); std::lock_guard<std::mutex> lock(probe->mutex); ++probe->setup; signal(); return probe->setup_ok; }
-void Pixoo64Panel::WorkerLoop() { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); ++probe->loops; signal(); }
+bool Pixoo64Panel::WorkerSetup() { worker_only(); probe->owner = xTaskGetCurrentTaskHandle(); owner_task_.store(probe->owner); std::lock_guard<std::mutex> lock(probe->mutex); fault_latched_.store(probe->setup_fault); ++probe->setup; signal(); return probe->setup_ok; }
+void Pixoo64Panel::WorkerLoop() { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); if (probe->inject_service_fault) fault_latched_.store(true); ++probe->loops; signal(); }
 void Pixoo64Panel::WorkerShutdown() { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); ++probe->shutdown; signal(); }
-void Pixoo64Panel::SetPower(bool) { worker_only(); }
+void Pixoo64Panel::SetPower(bool on) { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); if (on) ++probe->power_on_calls; }
 bool Pixoo64Panel::Initialize() { worker_only(); return true; }
 void Pixoo64Panel::SetBrightness(float) { worker_only(); }
 bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
   worker_only(); assert(frame.data == probe->buffer && frame.size == 64);
   volatile uint8_t consumed = frame.data[0]; (void) consumed;
-  std::lock_guard<std::mutex> lock(probe->mutex); ++probe->present; if (force) ++probe->forced; signal(); return true;
+  std::lock_guard<std::mutex> lock(probe->mutex); ++probe->present; if (force) ++probe->forced; signal(); return !probe->busy;
 }
 }
 int main() {
@@ -528,6 +607,6 @@ int main() {
   test_queued_light_off_cancels_overlay_before_on(); test_commands_and_backpressure();
   test_delayed_commands_and_coalescing(); test_system_output_latch();
   test_flood_does_not_starve_frames_or_update(); test_stop_blocked(); test_update_barrier();
-  test_reboot_control_during_update(); test_start_failure();
+  test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();
   std::cout << "render worker threaded tests passed; sizeof(WorkerCommand)=" << sizeof(WorkerCommand) << "; sizeof(RenderWorker)=" << sizeof(RenderWorker) << "\n";
 }
