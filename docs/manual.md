@@ -157,11 +157,23 @@ longer than 60 seconds have no defined firmware action. The reset occurs on
 release. Its exact storage scope is an ESPHome implementation detail; verify the
 resulting provisioning and settings state after reset.
 
-Available dashboards are now-playing, forecast weather, landscape weather,
-equalizer bars, equalizer waveform, split-flap clock, analog clock, binary clock,
-digital clock, shadow clock, and DDP. Weather needs configured location and
-network access; equalizer views use the panel microphone. If a previously saved
-dashboard is unavailable, the display starts on the analog clock.
+Available dashboards are:
+
+- now-playing
+- forecast weather
+- landscape weather
+- equalizer bars
+- equalizer waveform
+- split-flap clock
+- analog clock
+- binary clock
+- digital clock
+- shadow clock
+- DDP
+
+Weather needs configured location and network access; equalizer views use the
+panel microphone. If a previously saved dashboard is unavailable, the display
+starts on the analog clock.
 Notifications, reactions, and sound are exposed through the native API.
 
 Timer and stopwatch start as a banner over the selected dashboard. Timing Pause,
