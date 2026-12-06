@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 import esphome.codegen as cg
-from esphome.components import display, font, text
+from esphome.components import display, font
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
 from esphome.core import CORE
@@ -12,7 +12,6 @@ from esphome.host.toolchain import find_compilers
 CONF_CONTENT_CONTROLLER = "content_controller"
 CONF_OUTPUT_DIR = "output_dir"
 CONF_EQUALIZER = "equalizer"
-CONF_PANEL_TEXT = "panel_text"
 CONF_ANIMATION_FRAMES = "animation_frames"
 CONF_ANIMATION_ONLY = "animation_only"
 CONF_DASHBOARD = "dashboard"
@@ -66,7 +65,6 @@ CONFIG_SCHEMA = display.FULL_DISPLAY_SCHEMA.extend(
         cv.Required(CONF_CONTENT_CONTROLLER): cv.use_id(ContentController),
         cv.Optional(CONF_EQUALIZER): cv.use_id(EqualizerDashboard),
         cv.Required("notification_font"): cv.use_id(font.Font),
-        cv.Required(CONF_PANEL_TEXT): cv.use_id(text.Text),
         cv.Optional(CONF_NOW_PLAYING_SOURCE): cv.use_id(NowPlayingSource),
         cv.Optional(CONF_NOW_PLAYING_DASHBOARD): cv.use_id(NowPlayingDashboard),
         cv.Optional(CONF_WEATHER_SOURCE): cv.use_id(WeatherSource),
@@ -115,7 +113,6 @@ async def to_code(config):
             )
         )
     cg.add(var.set_notification_font(await cg.get_variable(config["notification_font"])))
-    cg.add(var.set_panel_text(await cg.get_variable(config[CONF_PANEL_TEXT])))
     if CONF_NOW_PLAYING_SOURCE in config:
         cg.add(
             var.set_now_playing_source(

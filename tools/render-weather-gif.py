@@ -63,13 +63,6 @@ font:
     id: font_16
     size: 16
     glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
-
-text:
-  - platform: template
-    id: gif_text
-    mode: text
-    optimistic: true
-    initial_value: "Hello"
 """
 
 
@@ -134,7 +127,7 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
         "  - platform: pixoo64_render_test\n",
         "    id: gif_display\n",
         "    content_controller: gif_content\n",
-        "    panel_text: gif_text\n",
+        "    notification_font: font_8\n",
         "    animation_only: true\n",
         "    animation_frames:\n",
     ])

@@ -164,7 +164,7 @@ pixoo_app/
 
 pixoo_content/
   include/ src/        framework-independent weather, now-playing, equalizer,
-                       clock, and Game of Life models
+                       clock, and DDP models
   test/                content-model, animation, DSP, and clock tests
 
 esphome/
@@ -223,7 +223,7 @@ This layer contains models that can be compiled and tested without ESPHome:
   fallback artwork;
 - microphone spectrum analysis and equalizer level processing;
 - split-flap, analog, binary, digital, and shadow clock animation state; and
-- the bounded 64×64 Game of Life board.
+- DDP packet validation and frame assembly.
 
 These models do not draw through ESPHome. The concrete dashboard classes under
 `esphome/components/pixoo64_content/` combine them with fonts, display drawing,
@@ -293,11 +293,12 @@ requires it, and has no foreground timing view.
 ### 5.1 Dashboard catalog
 
 Each configured dashboard has a stable ID and implements the shared `Dashboard`
-interface. ESPHome's typed schema admits the closed dashboard families `text`,
-`ddp`, `now_playing`, `weather`, `equalizer`, `game_of_life`, and `clock`.
-Final validation checks that
+interface. ESPHome's typed schema admits the closed dashboard families `ddp`,
+`now_playing`, `weather`, `equalizer`, and `clock`. Final validation checks that
 the dashboard-select options match the renderer catalog and that its initial
-option matches the renderer default.
+option matches the renderer default. The separate `legacy_options` list maps
+historical saved indices to stable IDs; IDs absent from the current catalog
+resolve to the default.
 
 `ContentController` stores non-owning pointers to generated dashboard objects.
 It resolves IDs, manages dashboard preparation and visibility, advances
@@ -465,7 +466,7 @@ profile; cold-start and repower settle delays are `FirmwareAppConfig` policy.
 | Build composition | Board/framework, fonts, adapters, dashboard catalog, frame intervals | `esphome/pixoo64.yaml` | Yes |
 | Deployment secrets | API encryption key, OTA password, fallback-AP password | local `esphome/secrets.yaml` | Yes |
 | Provisioned state | Wi-Fi credentials | ESPHome/NVS | No |
-| Runtime settings | Light state, solar enable and levels, dashboard, text, timezone, weather location and refresh interval, now-playing entity and Home Assistant base URL, sound enable | persisted entities and adapter preferences | No |
+| Runtime settings | Light state, solar enable and levels, dashboard, timezone, weather location and refresh interval, now-playing entity and Home Assistant base URL, sound enable | persisted entities and adapter preferences | No |
 | Product policy | Lifecycle delays, brightness and solar scheduling, button behavior, overlay queue and restore rules | `pixoo_app` | Yes |
 | Runtime state | Current phase, deadlines, framebuffers, weather cache, DSP windows | application and adapter memory | No |
 
@@ -515,7 +516,7 @@ be tested at its natural level:
 |---|---|
 | `pixoo_protocol` | Native tests for frame encoding, framebuffer geometry, and UART parsing. |
 | `pixoo_app` | Native tests for lifecycle and product policy using fake ports. |
-| `pixoo_content` | Native tests for weather, now-playing, DSP, clock, and Game of Life models. |
+| `pixoo_content` | Native tests for weather, now-playing, DSP, clock, and DDP models. |
 | ESPHome composition | Configuration tests for schemas, references, and expected invalid wiring. |
 | Host integration | Deterministic render snapshots plus now-playing configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures. |
 | Hardware adapters | ESP32 target compilation plus behavior on the documented board. |

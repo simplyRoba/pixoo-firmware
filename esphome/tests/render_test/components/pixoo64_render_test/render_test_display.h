@@ -7,7 +7,6 @@
 #include "dashboard/equalizer/equalizer_dashboard.h"
 #include "dashboard/now_playing/now_playing_dashboard.h"
 #include "esphome/components/display/display.h"
-#include "esphome/components/text/text.h"
 #include "static_now_playing_source.h"
 #include "static_weather_source.h"
 
@@ -23,7 +22,6 @@ class RenderTestDisplay final : public display::Display {
     this->equalizer_ = eq;
   }
   void set_notification_font(font::Font *font) { this->notification_font_ = font; }
-  void set_panel_text(text::Text *text) { this->text_ = text; }
   void set_now_playing_source(StaticNowPlayingSource *source) {
     this->now_playing_source_ = source;
   }
@@ -70,7 +68,6 @@ class RenderTestDisplay final : public display::Display {
 
   pixoo64::content::ContentController *content_controller_{nullptr};
   pixoo64::dashboard::EqualizerDashboard *equalizer_{nullptr};
-  text::Text *text_{nullptr};
   font::Font *notification_font_{nullptr};
   StaticNowPlayingSource *now_playing_source_{nullptr};
   pixoo64::dashboard::NowPlayingDashboard *now_playing_dashboard_{nullptr};

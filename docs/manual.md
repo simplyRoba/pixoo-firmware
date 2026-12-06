@@ -101,8 +101,8 @@ for upgrade behavior. Keep both values private. The sample values in
 The configured Home Assistant/native-API surface includes:
 
 - `Pixoo64 Panel` power and brightness; `Solar Brightness`; `Day Brightness`;
-  `Night Brightness`; `Pixoo64 Text`; dashboard and timezone selects; location
-  and weather-refresh settings; a sound switch; and diagnostic sensors.
+  `Night Brightness`; dashboard and timezone selects; location and
+  weather-refresh settings; a sound switch; and diagnostic sensors.
 - `notify` (message, optional title, severity, duration, optional sound),
   `reaction`, `clear_overlay_queue`, `now_playing_configure` (`entity_id`,
   `home_assistant_url`), `now_playing_clear`, `stopwatch_start`,
@@ -158,20 +158,22 @@ release. Its exact storage scope is an ESPHome implementation detail; verify the
 resulting provisioning and settings state after reset.
 
 Available dashboards are:
-- text
+
 - now-playing
 - forecast weather
 - landscape weather
 - equalizer bars
 - equalizer waveform
-- Game of Life
 - split-flap clock
 - analog clock
 - binary clock
 - digital clock
 - shadow clock
 - DDP
-Weather needs configured ocation and network access; equalizer views use the panel microphone.
+
+Weather needs configured location and network access; equalizer views use the
+panel microphone. If a previously saved dashboard is unavailable, the display
+starts on the analog clock.
 Notifications, reactions, and sound are exposed through the native API.
 
 Timer and stopwatch start as a banner over the selected dashboard. Timing Pause,

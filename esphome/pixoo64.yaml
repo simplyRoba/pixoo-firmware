@@ -41,7 +41,7 @@ esphome:
     - ../pixoo_app/include/pixoo_output.h
     - ../pixoo_app/src/pixoo_output.cpp
     - ../pixoo_app/include/pixoo_sound.h
-    # pixoo_content (weather domain + equalizer DSP + clock faces + Game of Life)
+    # pixoo_content (weather, equalizer, clocks, and DDP)
     - ../pixoo_content/include/dashboard/weather/weather_data.h
     - ../pixoo_content/src/dashboard/weather/weather_data.cpp
     - ../pixoo_content/include/dashboard/weather/weather_source.h
@@ -67,8 +67,6 @@ esphome:
     - ../pixoo_content/src/dashboard/clock/shadow_clock.cpp
     - ../pixoo_content/include/dashboard/ddp/ddp_frame.h
     - ../pixoo_content/src/dashboard/ddp/ddp_frame.cpp
-    - ../pixoo_content/include/dashboard/game_of_life/game_of_life.h
-    - ../pixoo_content/src/dashboard/game_of_life/game_of_life.cpp
     - ../pixoo_content/include/dashboard/equalizer/spectrum.h
     - ../pixoo_content/src/dashboard/equalizer/spectrum.cpp
     - ../pixoo_content/include/dashboard/equalizer/equalizer_processor.h
@@ -272,7 +270,7 @@ sun:
   latitude: 0
   longitude: 0
 
-# Dashboard source entities
+# Display fonts
 font:
   - file: fonts/TomThumb.bdf
     id: font_5
@@ -285,17 +283,6 @@ font:
     id: font_16
     size: 16
     glyphs: !include fonts/pixel_operator_glyphs.yaml
-
-text:
-  - platform: template
-    id: panel_content
-    name: Pixoo64 Text
-    mode: text
-    min_length: 0
-    max_length: 128
-    initial_value: Pixoo64
-    optimistic: true
-    restore_value: true
 
 # Firmware application and its adapters.
 pixoo64:
@@ -373,13 +360,6 @@ pixoo64_content:
   firmware_update_title_font: font_16
   firmware_update_detail_font: font_5
   dashboards:
-    - platform: text
-      id: text_dashboard
-      dashboard_id: text
-      frame_interval: 33ms
-      panel_font: font_8
-      panel_text: panel_content
-
     - platform: ddp
       id: ddp_dashboard
       dashboard_id: ddp
@@ -422,11 +402,6 @@ pixoo64_content:
       font_big: font_16
       time_id: panel_time
       source: weather_source
-
-    - platform: game_of_life
-      id: game_of_life_dashboard
-      dashboard_id: game_of_life
-      frame_interval: 33ms
 
     - platform: clock
       id: clock_split_flap_dashboard
@@ -512,8 +487,6 @@ select:
       - weather_forecast
       - weather_landscape
 
-      - text
-      - game_of_life
       - ddp
     initial_option: clock_analog
     legacy_options: [text, now_playing, weather_forecast, weather_landscape,

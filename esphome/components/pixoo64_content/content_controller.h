@@ -13,7 +13,6 @@
 #include "dashboard/dashboard.h"
 #include "dashboard/ddp_dashboard.h"
 #include "dashboard/equalizer/equalizer_dashboard.h"
-#include "dashboard/game_of_life/game_of_life_dashboard.h"
 #include "dashboard/now_playing/now_playing_dashboard.h"
 #include "timing/timing_view.h"
 #include "esphome/components/display/display.h"
@@ -21,7 +20,6 @@
 #include "notification/notification_renderer.h"
 #include "pixoo_framebuffer.h"
 #include "reaction/reaction_renderer.h"
-#include "dashboard/text/text_dashboard.h"
 #include "dashboard/weather/weather_dashboard.h"
 
 namespace esphome::pixoo64::content {

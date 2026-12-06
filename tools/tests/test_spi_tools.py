@@ -345,7 +345,9 @@ class PublicCliTest(unittest.TestCase):
             [WEATHER.Shot("sunny", "sunny", WEATHER.NOON_EPOCH, 20, [0])],
             Path("/tmp/weather-frames"),
         )
-        self.assertIn("    panel_text: gif_text\n", generated)
+        self.assertNotIn("\ntext:\n", generated)
+        self.assertNotIn("    panel_text:", generated)
+        self.assertIn("    notification_font: font_8\n", generated)
         self.assertIn("    animation_only: true\n", generated)
         self.assertNotIn("    now_playing_source:", generated)
 

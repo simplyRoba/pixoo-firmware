@@ -39,8 +39,6 @@ esphome:
     - ../../../pixoo_content/src/dashboard/clock/shadow_clock.cpp
     - ../../../pixoo_content/include/dashboard/ddp/ddp_frame.h
     - ../../../pixoo_content/src/dashboard/ddp/ddp_frame.cpp
-    - ../../../pixoo_content/include/dashboard/game_of_life/game_of_life.h
-    - ../../../pixoo_content/src/dashboard/game_of_life/game_of_life.cpp
     - ../../../pixoo_content/include/dashboard/equalizer/spectrum.h
     - ../../../pixoo_content/include/dashboard/equalizer/equalizer_processor.h
     - ../../../pixoo_content/include/dashboard/now_playing/now_playing_data.h
@@ -99,13 +97,6 @@ font:
     id: font_16
     size: 16
     glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
-
-text:
-  - platform: template
-    id: render_test_text
-    mode: text
-    optimistic: true
-    initial_value: "Hello"
 
 # Public fixture: Berlin city center (52.5200 N, 13.4050 E).
 # One fixed snapshot per frame, served through the WeatherSource port in place
@@ -661,28 +652,16 @@ pixoo64_render_test:
 
 pixoo64_content:
   id: render_test_content_controller
-  default_dashboard: text
+  default_dashboard: weather_forecast_sunny
   notification_font: font_8
   firmware_update_title_font: font_16
   firmware_update_detail_font: font_5
   dashboards:
-    - platform: text
-      id: text_dashboard
-      dashboard_id: text
-      panel_font: font_8
-      panel_text: render_test_text
-
     - platform: now_playing
       id: now_playing_dashboard
       dashboard_id: now_playing
       source: src_now_playing
       font: font_8
-
-    - platform: text
-      id: text_dashboard_16
-      dashboard_id: text_16
-      panel_font: font_16
-      panel_text: render_test_text
 
     - platform: equalizer
       id: equalizer_dashboard
@@ -693,11 +672,6 @@ pixoo64_content:
       id: equalizer_waveform_dashboard
       dashboard_id: equalizer_waveform
       face: waveform
-
-    - platform: game_of_life
-      id: game_of_life_dashboard
-      dashboard_id: game_of_life
-      seed: 305419896
 
     - platform: weather
       id: weather_forecast_sunny
@@ -1203,7 +1177,6 @@ display:
     content_controller: render_test_content_controller
     notification_font: font_8
     equalizer: equalizer_dashboard
-    panel_text: render_test_text
     now_playing_source: src_now_playing
     now_playing_dashboard: now_playing_dashboard
     weather_source: src_weather_loading
@@ -1329,12 +1302,6 @@ display:
       - dashboard: now_playing
         now_ms: 60700
         snapshot: now_playing_showcase
-      - dashboard: game_of_life
-        now_ms: 0
-        snapshot: game_of_life
-      - dashboard: game_of_life
-        now_ms: 150
-        snapshot: game_of_life_next_generation
       # The waveform weave and its echoes advance at the production 33ms tick
       # cadence. The first frame covers its wind-out from centre; unsnapshotted
       # ticks let the traces and glow reach the loaded spectrum before the main

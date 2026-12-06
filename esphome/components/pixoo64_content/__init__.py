@@ -5,7 +5,7 @@ import yaml
 import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.components import display, font, socket, text, time
+from esphome.components import display, font, socket, time
 from esphome.const import (
     CONF_FILE,
     CONF_GLYPHS,
@@ -19,8 +19,6 @@ CONF_DASHBOARD_ID = "dashboard_id"
 CONF_FRAME_INTERVAL = "frame_interval"
 CONF_DASHBOARDS = "dashboards"
 CONF_DEFAULT_DASHBOARD = "default_dashboard"
-CONF_PANEL_FONT = "panel_font"
-CONF_PANEL_TEXT = "panel_text"
 CONF_FONT_SMALL = "font_small"
 CONF_FONT_BIG = "font_big"
 CONF_FONT = "font"
@@ -30,7 +28,6 @@ CONF_NOTIFICATION_FONT = "notification_font"
 CONF_FIRMWARE_UPDATE_TITLE_FONT = "firmware_update_title_font"
 CONF_FIRMWARE_UPDATE_DETAIL_FONT = "firmware_update_detail_font"
 CONF_FACE = "face"
-CONF_SEED = "seed"
 AUTO_LOAD = ["time", "font", "socket"]
 
 pixoo_ns = cg.global_ns.namespace("pixoo")
@@ -45,7 +42,6 @@ Dashboard = dashboard_ns.class_("Dashboard")
 ContentController = content_ns.class_(
     "ContentController", display.Display, RenderPort, EqualizerLevelsSink
 )
-TextDashboard = dashboard_ns.class_("TextDashboard", Dashboard)
 DdpDashboard = dashboard_ns.class_("DdpDashboard", Dashboard, cg.Component)
 WeatherDashboard = dashboard_ns.class_("WeatherDashboard", Dashboard)
 # Closed weather-face vocabulary; each face is a WeatherDashboard subclass bound
@@ -70,7 +66,6 @@ EQUALIZER_FACES = {
     ),
 }
 ClockDashboard = dashboard_ns.class_("ClockDashboard", Dashboard)
-GameOfLifeDashboard = dashboard_ns.class_("GameOfLifeDashboard", Dashboard)
 NowPlayingDashboard = dashboard_ns.class_("NowPlayingDashboard", Dashboard)
 # Closed watch-face vocabulary; each face is a ClockDashboard subclass bound to
 # that face.
@@ -82,16 +77,6 @@ CLOCK_FACES = {
     "shadow": dashboard_ns.class_("ShadowClockDashboard", ClockDashboard),
 }
 
-TEXT_SCHEMA = cv.Schema(
-    {
-        cv.GenerateID(): cv.declare_id(TextDashboard),
-        cv.Required(CONF_DASHBOARD_ID): cv.string_strict,
-        cv.Optional(CONF_FRAME_INTERVAL, default="33ms"):
-            cv.positive_time_period_milliseconds,
-        cv.Required(CONF_PANEL_FONT): cv.use_id(font.Font),
-        cv.Required(CONF_PANEL_TEXT): cv.use_id(text.Text),
-    }
-)
 EQUALIZER_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(EqualizerDashboard),
@@ -136,15 +121,6 @@ NOW_PLAYING_SCHEMA = cv.Schema(
         cv.Required(CONF_FONT): cv.use_id(font.Font),
     }
 )
-GAME_OF_LIFE_SCHEMA = cv.Schema(
-    {
-        cv.GenerateID(): cv.declare_id(GameOfLifeDashboard),
-        cv.Required(CONF_DASHBOARD_ID): cv.string_strict,
-        cv.Optional(CONF_FRAME_INTERVAL, default="33ms"):
-            cv.positive_time_period_milliseconds,
-        cv.Optional(CONF_SEED): cv.uint32_t,
-    }
-)
 DDP_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -158,12 +134,10 @@ DDP_SCHEMA = cv.All(
 )
 ENTRY_SCHEMA = cv.typed_schema(
     {
-        "text": TEXT_SCHEMA,
         "ddp": DDP_SCHEMA,
         "weather": WEATHER_SCHEMA,
         "equalizer": EQUALIZER_SCHEMA,
         "clock": CLOCK_SCHEMA,
-        "game_of_life": GAME_OF_LIFE_SCHEMA,
         "now_playing": NOW_PLAYING_SCHEMA,
     },
     key=CONF_PLATFORM,
@@ -259,17 +233,6 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-async def _build_text(entry):
-    dashboard = cg.new_Pvariable(entry[CONF_ID])
-    cg.add(dashboard.set_id(entry[CONF_DASHBOARD_ID]))
-    cg.add(
-        dashboard.set_frame_interval_ms(entry[CONF_FRAME_INTERVAL].total_milliseconds)
-    )
-    cg.add(dashboard.set_font(await cg.get_variable(entry[CONF_PANEL_FONT])))
-    cg.add(dashboard.set_text(await cg.get_variable(entry[CONF_PANEL_TEXT])))
-    return dashboard
-
-
 async def _build_equalizer(entry):
     entry[CONF_ID].type = EQUALIZER_FACES[entry[CONF_FACE]]
     dashboard = cg.new_Pvariable(entry[CONF_ID])
@@ -324,17 +287,6 @@ async def _build_now_playing(entry):
     return dashboard
 
 
-async def _build_game_of_life(entry):
-    dashboard = cg.new_Pvariable(entry[CONF_ID])
-    cg.add(dashboard.set_id(entry[CONF_DASHBOARD_ID]))
-    cg.add(
-        dashboard.set_frame_interval_ms(entry[CONF_FRAME_INTERVAL].total_milliseconds)
-    )
-    if CONF_SEED in entry:
-        cg.add(dashboard.set_seed(entry[CONF_SEED]))
-    return dashboard
-
-
 async def _build_ddp(entry):
     dashboard = cg.new_Pvariable(entry[CONF_ID])
     await cg.register_component(dashboard, entry)
@@ -346,12 +298,10 @@ async def _build_ddp(entry):
 
 
 DASHBOARD_BUILDERS = {
-    "text": _build_text,
     "ddp": _build_ddp,
     "weather": _build_weather,
     "equalizer": _build_equalizer,
     "clock": _build_clock,
-    "game_of_life": _build_game_of_life,
     "now_playing": _build_now_playing,
 }
 

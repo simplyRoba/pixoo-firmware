@@ -69,7 +69,7 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_dashboard_legacy_options_are_explicit(self):
+    def test_dashboard_catalog_and_legacy_options(self):
         script = """
 from pathlib import Path
 from esphome.core import CORE
@@ -100,7 +100,30 @@ for index, changes in enumerate((dict(legacy_options=['ddp', 'ddp']), dict(optio
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = (self.fixture / "esphome/.esphome/build/pixoo64/src/main.cpp").read_text()
-        self.assertRegex(generated, r'panel_dashboard->set_legacy_options\(\{.*?"stopwatch".*?"timer".*?"ddp".*?\}\);')
+        select_options = re.search(
+            r"panel_dashboard->traits\.set_options_static\((\w+), 11\);", generated
+        )
+        self.assertIsNotNone(select_options)
+        self.assertIn(
+            f'{select_options.group(1)}[] PROGMEM = {{'
+            '"clock_analog", "clock_digital", "clock_split_flap", "clock_binary", '
+            '"clock_shadow", "now_playing", "equalizer_bars", "equalizer_waveform", '
+            '"weather_forecast", "weather_landscape", "ddp"};',
+            generated,
+        )
+        self.assertIn('panel_dashboard->set_initial_option("clock_analog");', generated)
+        self.assertIn(
+            'panel_dashboard->set_legacy_options({"text", "now_playing", '
+            '"weather_forecast", "weather_landscape", "equalizer_bars", '
+            '"equalizer_waveform", "game_of_life", "clock_split_flap", '
+            '"clock_analog", "clock_binary", "clock_digital", "stopwatch", "timer", '
+            '"ddp", "clock_shadow"});',
+            generated,
+        )
+        self.assertNotIn("::TextDashboard(", generated)
+        self.assertNotIn("::GameOfLifeDashboard(", generated)
+        self.assertNotIn("App.register_text(panel_content,", generated)
+        self.assertNotIn('"Pixoo64 Text"', generated)
 
     def test_dashboard_ids_use_utf8_byte_limits(self):
         script = """
@@ -590,7 +613,7 @@ for field in ('options', 'legacy_options'):
                 "dashboard select default",
                 "esphome/pixoo64.yaml",
                 "    initial_option: clock_analog\n",
-                "    initial_option: text\n",
+                "    initial_option: clock_digital\n",
                 "dashboard select initial_option must match the renderer default_dashboard",
             ),
             (
@@ -665,12 +688,8 @@ for field in ('options', 'legacy_options'):
             (
                 "dashboard frame interval",
                 "esphome/pixoo64.yaml",
-                """      dashboard_id: text
-      frame_interval: 33ms
-""",
-                """      dashboard_id: text
-      frame_interval: 0ms
-""",
+                "      dashboard_id: clock_analog\n      frame_interval: 33ms\n",
+                "      dashboard_id: clock_analog\n      frame_interval: 0ms\n",
                 "frame_interval must be at least 1 ms",
             ),
             (
