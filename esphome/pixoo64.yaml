@@ -358,6 +358,8 @@ pixoo64_content:
   notification_font: font_8
   firmware_update_title_font: font_16
   firmware_update_detail_font: font_5
+  loading_title_font: font_16
+  loading_label_font: font_5
   dashboards:
     - platform: ddp
       id: ddp_dashboard

@@ -45,6 +45,10 @@ class ContentController : public display::Display,
   void set_firmware_update_detail_font(font::Font *font) {
     this->firmware_update_detail_font_ = font;
   }
+  void set_loading_fonts(font::Font *title, font::Font *label) {
+    this->loading_title_font_ = title;
+    this->loading_label_font_ = label;
+  }
   void setup() override;
   float get_setup_priority() const override { return setup_priority::DATA + 1.0f; }
   void loop() override;
@@ -87,8 +91,7 @@ class ContentController : public display::Display,
   void HideVisible_(uint32_t now_ms);
   void BeginPreparation_(Dashboard *dashboard, uint32_t now_ms);
   void CancelPending_(uint32_t now_ms);
-  void DrawLoading_(uint32_t now_ms);
-  void DrawWaitingLabel_(uint32_t now_ms);
+  void DrawLoading_(uint32_t elapsed_ms, const char *label);
   void DrawBootWordmark(uint32_t elapsed_ms);
   static int cos_deg_(int degrees);
   bool CaptureReactionBackground_();
@@ -106,7 +109,6 @@ class ContentController : public display::Display,
   Dashboard *visible_{nullptr};
   Dashboard *pending_{nullptr};
   uint32_t pending_started_ms_{0};
-  bool pending_waiting_{false};
   bool visible_services_enabled_{false};
   TimingView timing_view_;
   font::Font *timing_banner_font_{nullptr};
@@ -139,6 +141,8 @@ class ContentController : public display::Display,
   bool reaction_snapshot_active_{false};
   font::Font *firmware_update_title_font_{nullptr};
   font::Font *firmware_update_detail_font_{nullptr};
+  font::Font *loading_title_font_{nullptr};
+  font::Font *loading_label_font_{nullptr};
 
  private:
   static constexpr size_t kLevelQueueSize = 32;

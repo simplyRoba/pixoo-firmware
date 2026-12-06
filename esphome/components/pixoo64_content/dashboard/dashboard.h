@@ -17,6 +17,8 @@ class Dashboard {
   virtual ~Dashboard() = default;
   void set_id(std::string id) { this->id_ = std::move(id); }
   const std::string &id() const { return this->id_; }
+  void set_label(std::string label) { this->label_ = std::move(label); }
+  const std::string &label() const { return this->label_; }
   void set_frame_interval_ms(uint32_t interval_ms) {
     this->frame_interval_ms_ = interval_ms;
   }
@@ -56,6 +58,7 @@ class Dashboard {
 
  protected:
   std::string id_;
+  std::string label_{"Dashboard"};
   uint32_t frame_interval_ms_{33};
 };
 

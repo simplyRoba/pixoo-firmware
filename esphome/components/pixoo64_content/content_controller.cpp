@@ -485,7 +485,6 @@ void ContentController::HideVisible_(uint32_t now_ms) {
 void ContentController::BeginPreparation_(Dashboard *dashboard, uint32_t now_ms) {
   this->pending_ = dashboard;
   this->pending_started_ms_ = now_ms;
-  this->pending_waiting_ = false;
 }
 
 void ContentController::CancelPending_(uint32_t now_ms) {
@@ -495,80 +494,76 @@ void ContentController::CancelPending_(uint32_t now_ms) {
   this->pending_ = nullptr;
 }
 
-void ContentController::DrawLoading_(uint32_t now_ms) {
-  struct Segment {
-    int8_t inner_x;
-    int8_t inner_y;
-    int8_t outer_x;
-    int8_t outer_y;
-    uint8_t red;
-    uint8_t green;
-    uint8_t blue;
+void ContentController::DrawLoading_(uint32_t elapsed_ms, const char *label) {
+  // Bake the cyclic hue and brightness field for the five perimeter rings.
+  constexpr int kPhaseCount = 256;
+  struct EdgeColor {
+    uint8_t r, g, b;
   };
-  static constexpr Segment kSegments[] = {
-      {32, 24, 32, 21, 34, 221, 255},
-      {36, 25, 38, 22, 36, 190, 255},
-      {39, 28, 42, 26, 42, 150, 255},
-      {40, 32, 43, 32, 58, 112, 255},
-      {39, 36, 42, 38, 90, 88, 255},
-      {36, 39, 38, 42, 139, 92, 255},
-      {32, 40, 32, 43, 139, 92, 255},
-      {28, 39, 26, 42, 90, 88, 255},
-      {25, 36, 22, 38, 58, 112, 255},
-      {24, 32, 21, 32, 42, 150, 255},
-      {25, 28, 22, 26, 36, 190, 255},
-      {28, 25, 26, 22, 34, 221, 255},
-  };
-  constexpr int kSegmentUnits = 256;
-  constexpr int kRingUnits =
-      static_cast<int>(sizeof(kSegments) / sizeof(kSegments[0])) *
-      kSegmentUnits;
-  constexpr int kGlowRadius = 3 * kSegmentUnits;
-  const int head = static_cast<int>((now_ms % 1200u) * kRingUnits / 1200u);
-  const int breathe_phase =
-      static_cast<int>((now_ms % 1800u) * 360u / 1800u);
-  const int breathe = 224 + (cos_deg_(breathe_phase) + 255) * 31 / 510;
-
-  this->framebuffer_->Clear();
-  for (size_t index = 0; index < sizeof(kSegments) / sizeof(kSegments[0]);
-       ++index) {
-    int distance = std::abs(static_cast<int>(index) * kSegmentUnits - head);
-    distance = std::min(distance, kRingUnits - distance);
-    int level = 38;
-    if (distance < kGlowRadius) {
-      const int reach = kGlowRadius - distance;
-      level += 217 * reach * reach / (kGlowRadius * kGlowRadius);
+  static constexpr auto kEdgeColors = [] {
+    constexpr EdgeColor kHues[] = {{0x22, 0xDD, 0xFF}, {0x8B, 0x5C, 0xFF},
+                                   {0xFF, 0x72, 0x9C}};
+    constexpr double kDepthGains[] = {1.0, 0.60, 0.34, 0.17, 0.07};
+    constexpr double kCosStep = 0.99969881869620425;   // cos(2*pi / 256)
+    constexpr double kSinStep = 0.024541228522912288;  // sin(2*pi / 256)
+    constexpr double kCosOffset = 0.85252452205950568; // cos(0.55)
+    constexpr double kSinOffset = 0.52268722893065922; // sin(0.55)
+    std::array<std::array<EdgeColor, kPhaseCount>, std::size(kDepthGains)> colors{};
+    double c = 1.0, s = 0.0;
+    for (int i = 0; i < kPhaseCount; ++i) {
+      const double hue = (1.0 - c) * 0.5;
+      const int segment = hue < 0.5 ? 0 : 1;
+      const double mix = 2.0 * hue - segment;
+      const auto a = kHues[segment];
+      const auto b = kHues[segment + 1];
+      // c = cos(t), s = sin(t); expand cos(2*t - 0.55).
+      const double wave = (c * c - s * s) * kCosOffset + 2.0 * s * c * kSinOffset;
+      const double peak = (1.0 + wave) * 0.5;
+      const double level = 0.17 + 0.61 * peak * peak;
+      for (size_t depth = 0; depth < colors.size(); ++depth) {
+        const double gain = level * kDepthGains[depth];
+        const auto channel = [&](int from, int to) {
+          return static_cast<uint8_t>((from + (to - from) * mix) * gain + 0.5);
+        };
+        colors[depth][i] = {channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b)};
+      }
+      const double next_c = c * kCosStep - s * kSinStep;
+      s = s * kCosStep + c * kSinStep;
+      c = next_c;
     }
-    level = level * breathe / 255;
-    const Segment &segment = kSegments[index];
-    const Color color(static_cast<uint8_t>(segment.red * level / 255),
-                      static_cast<uint8_t>(segment.green * level / 255),
-                      static_cast<uint8_t>(segment.blue * level / 255));
-    this->line(segment.inner_x, segment.inner_y, segment.outer_x,
-               segment.outer_y, color);
+    return colors;
+  }();
+  constexpr uint32_t kLapMs = 6000;
+  constexpr int kPhaseUnit = 1024;
+  constexpr int kLap = kPhaseCount * kPhaseUnit;
+  constexpr int kSide = kLap / 4;
+  const int shift = static_cast<int>((elapsed_ms % kLapMs) * kLap / kLapMs);
+  for (int depth = 0; depth < static_cast<int>(kEdgeColors.size()); ++depth) {
+    const int far = pixoo::kWidth - 1 - depth;
+    // Map each nested square to the same phase at its corners. Walk clockwise
+    // and let each side own its first corner to write every edge pixel once.
+    const int step = kSide / (far - depth);
+    const auto set_edge_pixel = [&](int x, int y, int phase) {
+      const int index = (phase / kPhaseUnit) & (kPhaseCount - 1);
+      const auto &color = kEdgeColors[depth][index];
+      this->framebuffer_->SetPixel(x, y, {color.r, color.g, color.b});
+    };
+    // Add a lap to keep phases positive and round to the nearest sample.
+    int phase = kLap - shift + kPhaseUnit / 2;
+    for (int i = 0; i < far - depth; ++i, phase += step) {
+      set_edge_pixel(depth + i, depth, phase);
+      set_edge_pixel(far, depth + i, phase + kSide);
+      set_edge_pixel(far - i, far, phase + 2 * kSide);
+      set_edge_pixel(depth, far - i, phase + 3 * kSide);
+    }
   }
-}
 
-void ContentController::DrawWaitingLabel_(uint32_t now_ms) {
-  auto *font = this->firmware_update_detail_font_;
-  if (font == nullptr)
-    return;
-
-  this->print(32, 45, font, Color(120, 209, 255),
-              display::TextAlign::TOP_CENTER, "WAITING FOR");
-  const char *id = this->pending_->id().c_str();
-  int x, y, width, height;
-  this->get_text_bounds(0, 0, id, font, display::TextAlign::TOP_LEFT,
-                        &x, &y, &width, &height);
-  const Color ink(244, 244, 244);
-  if (width <= pixoo::kWidth) {
-    this->print(32, 54, font, ink, display::TextAlign::TOP_CENTER, id);
-  } else {
-    const int travel = width - pixoo::kWidth;
-    const int phase = ((now_ms - this->pending_started_ms_) / 50u) % (travel + 24u);
-    this->print(-std::clamp(phase - 12, 0, travel), 54, font, ink,
-                display::TextAlign::TOP_LEFT, id);
-  }
+  if (this->loading_title_font_ != nullptr)
+    this->print(32, 20, this->loading_title_font_, Color(226, 232, 245),
+                display::TextAlign::TOP_CENTER, "Loading");
+  if (this->loading_label_font_ != nullptr)
+    this->print(32, 37, this->loading_label_font_, Color(144, 164, 186),
+                display::TextAlign::TOP_CENTER, label);
 }
 
 void ContentController::HideBaseContent(uint32_t now_ms) {
@@ -830,7 +825,6 @@ bool ContentController::RenderContent(
       } else if (state == Dashboard::PreparationState::kUnavailable ||
                  now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs) {
         this->HideVisible_(now_ms);
-        this->pending_waiting_ = true;
       }
     }
 
@@ -849,11 +843,9 @@ bool ContentController::RenderContent(
         }
       }
     }
-    if (this->visible_ == nullptr && this->pending_ != nullptr) {
-      this->DrawLoading_(now_ms);
-      if (this->pending_waiting_)
-        this->DrawWaitingLabel_(now_ms);
-    }
+    if (this->visible_ == nullptr && this->pending_ != nullptr)
+      this->DrawLoading_(now_ms - this->pending_started_ms_,
+                         this->pending_->label().c_str());
   } else if (!base_visible) {
     this->framebuffer_->Clear();
   }

@@ -2498,6 +2498,9 @@ void RenderTestDisplay::setup() {
     waiting.set_id("__prepare_waiting");
     pending_replacement.set_id("__prepare_replacement");
     cold.set_id("__prepare_cold");
+    waiting.set_label("Forecast");
+    cold.set_label("Forecast");
+    pending_replacement.set_label("Landscape");
     waiting.ready = false;
     pending_replacement.ready = false;
     cold.ready = false;
@@ -2525,18 +2528,46 @@ void RenderTestDisplay::setup() {
       }
       return true;
     };
-    const auto is_global_loading = [this]() {
-      size_t lit_pixels = 0;
-      for (size_t i = 0; i < this->framebuffer_.size(); i += 3) {
-        if (this->framebuffer_[i] != 0 || this->framebuffer_[i + 1] != 0 ||
-            this->framebuffer_[i + 2] != 0)
-          ++lit_pixels;
+    constexpr int kLoadEdgeDepth = 5;
+    constexpr int kLoadTitleY = 20;
+    constexpr int kLoadLabelY = 37;
+    constexpr int kLoadTextEndY = 47;
+    const auto is_global_loading = [this](const std::vector<uint8_t> &pixels) {
+      if (pixels.size() != this->framebuffer_.size())
+        return false;
+      std::array<int, kLoadEdgeDepth> edge_peaks{};
+      bool title = false, label = false;
+      for (int y = 0; y < pixoo::kHeight; ++y) {
+        for (int x = 0; x < pixoo::kWidth; ++x) {
+          const size_t i = (y * pixoo::kWidth + x) * 3;
+          const int peak = std::max({pixels[i], pixels[i + 1], pixels[i + 2]});
+          if (peak == 0)
+            continue;
+          const int depth = std::min({x, y, pixoo::kWidth - 1 - x, pixoo::kHeight - 1 - y});
+          if (depth < kLoadEdgeDepth) {
+            edge_peaks[depth] = std::max(edge_peaks[depth], peak);
+          } else if (x >= 8 && x < 56 && y >= kLoadTitleY && y < kLoadTextEndY) {
+            (y < kLoadLabelY ? title : label) = true;
+          } else {
+            return false;
+          }
+        }
       }
-      const size_t center = (32 * 64 + 32) * 3;
-      return lit_pixels >= 30 && lit_pixels <= 60 &&
-             this->framebuffer_[center] == 0 &&
-             this->framebuffer_[center + 1] == 0 &&
-             this->framebuffer_[center + 2] == 0;
+      return edge_peaks.front() >= 190 && edge_peaks.front() <= 199 &&
+             edge_peaks.back() > 0 && title && label;
+    };
+    const auto same_loading_text = [](const std::vector<uint8_t> &a,
+                                      const std::vector<uint8_t> &b,
+                                      int top, int end) {
+      if (a.size() != pixoo::kFramePayloadBytes || a.size() != b.size())
+        return false;
+      for (int y = top; y < end; ++y) {
+        const size_t offset = (y * pixoo::kWidth + kLoadEdgeDepth) * 3;
+        if (std::memcmp(a.data() + offset, b.data() + offset,
+                        (pixoo::kWidth - 2 * kLoadEdgeDepth) * 3) != 0)
+          return false;
+      }
+      return true;
     };
     this->content_controller_->HideBaseContent(2000);
     bool preparation_valid =
@@ -2558,35 +2589,37 @@ void RenderTestDisplay::setup() {
     this->content_controller_->HideBaseContent(2006);
     preparation_valid &= cold.cancel_count == 1;
     preparation_valid &= render_preparation(2007, "__prepare_cold") &&
-                         is_global_loading();
+                         is_global_loading(this->framebuffer_);
     const std::vector<uint8_t> first_loading_frame = this->framebuffer_;
-    preparation_valid &= render_preparation(2040, "__prepare_cold") &&
-                         is_global_loading() &&
+    preparation_valid &= render_preparation(2073, "__prepare_cold") &&
+                         is_global_loading(this->framebuffer_) &&
+                         same_loading_text(first_loading_frame, this->framebuffer_,
+                                           kLoadTitleY, kLoadTextEndY) &&
                          this->framebuffer_ != first_loading_frame;
 
-    this->content_controller_->HideBaseContent(2050);
+    this->content_controller_->HideBaseContent(2080);
     outgoing.has_presentation = true;
     outgoing.invalidate_on_tick = false;
     waiting.ready = false;
-    preparation_valid &= render_preparation(2051, "__prepare_outgoing");
+    preparation_valid &= render_preparation(2081, "__prepare_outgoing");
     outgoing.invalidate_on_tick = true;
     const int waiting_cancel_before_loss = waiting.cancel_count;
     preparation_valid &=
-        render_preparation(2052, "__prepare_waiting") &&
+        render_preparation(2082, "__prepare_waiting") &&
         waiting.cancel_count == waiting_cancel_before_loss &&
-        waiting.show_count == 1 && is_global_loading();
+        waiting.show_count == 1 && this->framebuffer_ == first_loading_frame;
     waiting.ready = true;
-    preparation_valid &= render_preparation(2053, "__prepare_waiting") &&
+    preparation_valid &= render_preparation(2083, "__prepare_waiting") &&
                          is_solid(waiting.color) && waiting.show_count == 2;
 
-    this->content_controller_->HideBaseContent(2060);
+    this->content_controller_->HideBaseContent(2090);
     outgoing.has_presentation = true;
     outgoing.invalidate_on_tick = false;
     waiting.ready = false;
     pending_replacement.ready = false;
     preparation_valid &=
-        render_preparation(2061, "__prepare_outgoing") &&
-        render_preparation(2062, "__prepare_waiting");
+        render_preparation(2091, "__prepare_outgoing") &&
+        render_preparation(2092, "__prepare_waiting");
     const int waiting_cancel_before_reaction = waiting.cancel_count;
     const int replacement_prepare_before_reaction =
         pending_replacement.prepare_count;
@@ -2595,7 +2628,7 @@ void RenderTestDisplay::setup() {
     reaction_overlay.tag = pixoo::OverlayTag::kReaction;
     pixoo::FrameView reaction_frame;
     preparation_valid &= this->content_controller_->RenderContent(
-        2063, "__prepare_replacement", {}, &reaction_overlay, 0, true,
+        2093, "__prepare_replacement", {}, &reaction_overlay, 0, true,
         true, false, false, &reaction_frame);
     preparation_valid &=
         waiting.cancel_count == waiting_cancel_before_reaction + 1 &&
@@ -2607,18 +2640,18 @@ void RenderTestDisplay::setup() {
           &reaction_overlay, 250, true, true, false, true, &reaction_frame) &&
           reaction_frame.valid();
     };
-    if (frozen_reaction(2064)) {
+    if (frozen_reaction(2094)) {
       const std::vector<uint8_t> frozen_pixels(reaction_frame.data,
                                                reaction_frame.data + reaction_frame.size);
-      preparation_valid &= frozen_reaction(5063) &&
+      preparation_valid &= frozen_reaction(5093) &&
           std::equal(frozen_pixels.begin(), frozen_pixels.end(), reaction_frame.data) &&
           outgoing.hide_count == outgoing_hide_before_reaction;
     } else {
       preparation_valid = false;
     }
-    preparation_valid &= render_preparation(5064, pending_replacement.id().c_str()) &&
+    preparation_valid &= render_preparation(5094, pending_replacement.id().c_str()) &&
                          outgoing.hide_count == outgoing_hide_before_reaction + 1;
-    this->content_controller_->HideBaseContent(5065);
+    this->content_controller_->HideBaseContent(5095);
     if (!preparation_valid) {
       std::printf("render test: FAILED generic dashboard preparation\n");
       ++failures;
@@ -2636,6 +2669,22 @@ void RenderTestDisplay::setup() {
         }
         std::vector<uint8_t> pixels;
       } panel;
+      {
+        pixoo::FirmwareApp boot_app(panel, *this->content_controller_, nullptr,
+                                    nullptr, nullptr, pixoo::FirmwareAppConfig{0, 0, 40});
+        bool boot_loading_valid = boot_app.Start(0, {true, 1.0f}, cold.id());
+        boot_app.Tick(0);
+        boot_app.Tick(1);
+        boot_loading_valid &= panel.pixels.size() == first_loading_frame.size() &&
+                              !is_global_loading(panel.pixels);
+        boot_app.Tick(40);
+        boot_loading_valid &= panel.pixels == first_loading_frame;
+        this->content_controller_->HideBaseContent(41);
+        if (!boot_loading_valid) {
+          std::printf("render test: FAILED loading after startup animation\n");
+          ++failures;
+        }
+      }
       struct HandoffMicrophone final : pixoo::MicrophonePort {
         void SetEnabled(bool enabled) override { calls.push_back(enabled); }
         std::vector<bool> calls;
@@ -2661,24 +2710,19 @@ void RenderTestDisplay::setup() {
                        outgoing.services && outgoing.hide_count == outgoing_hides &&
                        panel.pixels == outgoing_pixels && waiting.show_count == waiting_shows;
       app.Tick(start + 3000u);
-      const size_t label_start = 45 * pixoo::kWidth * 3;
-      const size_t id_start = 54 * pixoo::kWidth * 3;
-      const auto has_waiting_label = [&]() {
-        return panel.pixels.size() == this->framebuffer_.size() &&
-            std::any_of(panel.pixels.begin() + label_start, panel.pixels.begin() + id_start,
-                        [](uint8_t value) { return value != 0; }) &&
-            std::any_of(panel.pixels.begin() + id_start, panel.pixels.end(),
-                        [](uint8_t value) { return value != 0; });
-      };
       const auto waiting_pixels = panel.pixels;
       const int prepare_at_deadline = waiting.prepare_count;
       handoff_valid &= !outgoing.services && outgoing.hide_count == outgoing_hides + 1 &&
                        !waiting.services && waiting.cancel_count == waiting_cancels &&
-                       panel.pixels != outgoing_pixels && has_waiting_label();
+                       is_global_loading(panel.pixels) &&
+                       same_loading_text(first_loading_frame, panel.pixels,
+                                         kLoadTitleY, kLoadTextEndY);
       app.Tick(start + 4500u);
       handoff_valid &= outgoing.hide_count == outgoing_hides + 1 &&
                        waiting.prepare_count == prepare_at_deadline + 1 &&
-                       waiting.cancel_count == waiting_cancels && has_waiting_label();
+                       waiting.cancel_count == waiting_cancels && is_global_loading(panel.pixels) &&
+                       same_loading_text(waiting_pixels, panel.pixels, kLoadTitleY, kLoadTextEndY) &&
+                       panel.pixels != waiting_pixels;
       waiting.ready = true;
       app.Tick(start + 4501u);
       this->framebuffer_ = panel.pixels;
@@ -2690,9 +2734,10 @@ void RenderTestDisplay::setup() {
       pending_replacement.unavailable = true;
       app.SelectDashboard(pending_replacement.id());
       app.Tick(start + 4502u);
-      handoff_valid &= !waiting.services && !pending_replacement.services && has_waiting_label() &&
-                       std::memcmp(panel.pixels.data() + id_start, waiting_pixels.data() + id_start,
-                                   waiting_pixels.size() - id_start) != 0;
+      handoff_valid &= !waiting.services && !pending_replacement.services &&
+                       is_global_loading(panel.pixels) &&
+                       same_loading_text(waiting_pixels, panel.pixels, kLoadTitleY, kLoadLabelY) &&
+                       !same_loading_text(waiting_pixels, panel.pixels, kLoadLabelY, kLoadTextEndY);
       pending_replacement.unavailable = false;
       this->content_controller_->HideBaseContent(start + 4503u);
 
@@ -2742,8 +2787,7 @@ void RenderTestDisplay::setup() {
         this->weather_source_->request_count() > weather_requests_before &&
         is_solid(outgoing.color) &&
         render_preparation(100, "weather_landscape_loading") &&
-        !is_solid(outgoing.color) &&
-        this->framebuffer_[(31 * 64 + 25) * 3] != 120;
+        !is_solid(outgoing.color) && !is_global_loading(this->framebuffer_);
     if (!weather_preparation_valid) {
       std::printf("render test: FAILED weather dashboard preparation\n");
       ++failures;

@@ -27,6 +27,8 @@ CONF_SOURCE = "source"
 CONF_NOTIFICATION_FONT = "notification_font"
 CONF_FIRMWARE_UPDATE_TITLE_FONT = "firmware_update_title_font"
 CONF_FIRMWARE_UPDATE_DETAIL_FONT = "firmware_update_detail_font"
+CONF_LOADING_TITLE_FONT = "loading_title_font"
+CONF_LOADING_LABEL_FONT = "loading_label_font"
 CONF_FACE = "face"
 AUTO_LOAD = ["time", "font", "socket"]
 
@@ -227,6 +229,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_NOTIFICATION_FONT): cv.use_id(font.Font),
             cv.Required(CONF_FIRMWARE_UPDATE_TITLE_FONT): cv.use_id(font.Font),
             cv.Required(CONF_FIRMWARE_UPDATE_DETAIL_FONT): cv.use_id(font.Font),
+            cv.Required(CONF_LOADING_TITLE_FONT): cv.use_id(font.Font),
+            cv.Required(CONF_LOADING_LABEL_FONT): cv.use_id(font.Font),
         }
     ).extend(cv.polling_component_schema("never")),
     validate_dashboard_config,
@@ -306,11 +310,29 @@ DASHBOARD_BUILDERS = {
 }
 
 
+DASHBOARD_LABELS = {
+    "ddp": "DDP",
+    "now_playing": "Now Playing",
+    "weather": {"forecast": "Forecast", "landscape": "Landscape"},
+    "equalizer": {"bars": "Equalizer", "waveform": "Waveform"},
+    "clock": {
+        "split_flap": "Split-Flap",
+        "analog": "Analog Clock",
+        "binary": "Binary Clock",
+        "digital": "Digital Clock",
+        "shadow": "Shadow Clock",
+    },
+}
+
+
 async def build_controller(config):
     controller = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(controller, config)
     for entry in config[CONF_DASHBOARDS]:
-        dashboard = await DASHBOARD_BUILDERS[entry[CONF_PLATFORM]](entry)
+        platform = entry[CONF_PLATFORM]
+        dashboard = await DASHBOARD_BUILDERS[platform](entry)
+        label = DASHBOARD_LABELS[platform]
+        cg.add(dashboard.set_label(label if isinstance(label, str) else label[entry[CONF_FACE]]))
         cg.add(controller.add_dashboard(dashboard))
     if CONF_NOTIFICATION_FONT in config:
         cg.add(
@@ -326,6 +348,12 @@ async def build_controller(config):
     cg.add(
         controller.set_firmware_update_detail_font(
             await cg.get_variable(config[CONF_FIRMWARE_UPDATE_DETAIL_FONT])
+        )
+    )
+    cg.add(
+        controller.set_loading_fonts(
+            await cg.get_variable(config[CONF_LOADING_TITLE_FONT]),
+            await cg.get_variable(config[CONF_LOADING_LABEL_FONT]),
         )
     )
     cg.add(controller.set_default_dashboard(config[CONF_DEFAULT_DASHBOARD]))
