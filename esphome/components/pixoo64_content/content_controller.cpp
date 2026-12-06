@@ -823,8 +823,7 @@ bool ContentController::RenderContent(
         this->capture_visible_.store(ready, std::memory_order_release);
         this->visible_->OnShow(now_ms);
       } else if (state == Dashboard::PreparationState::kUnavailable ||
-                 (state == Dashboard::PreparationState::kPreparing &&
-                  now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs)) {
+                 now_ms - this->pending_started_ms_ >= kDashboardHandoffGraceMs) {
         this->HideVisible_(now_ms);
       }
     }

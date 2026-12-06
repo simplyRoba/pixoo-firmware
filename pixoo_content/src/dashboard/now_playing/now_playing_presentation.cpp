@@ -189,17 +189,19 @@ void NowPlayingPresentation::StartIdentityTransition_(
   this->visual_timeline_.Start(now_ms, kIdentityTransitionMs);
 }
 
-bool NowPlayingPresentation::StartArtworkTransition_(
+void NowPlayingPresentation::StartArtworkTransition_(
     const NowPlayingData &data, uint64_t visual_key, uint32_t now_ms,
     NowPlayingPresentationArtwork &artwork) {
-  if (!data.has_artwork_identity ||
-      data.artwork_availability != ArtworkAvailability::kReady)
-    return false;
   this->transition_buffer_ = static_cast<int8_t>(1 - this->front_buffer_);
   ArtworkAverage average;
   if (!artwork.CopyArtwork(this->transition_buffer_, data.artwork_identity,
-                           data.artwork_revision, average))
-    return false;
+                           data.artwork_revision, average)) {
+    // A slot mismatch is not a failed image. Retain the current track, but
+    // do not let an obsolete artwork reference block a status screen.
+    if (!ShowsMetadata(data))
+      this->StartIdentityTransition_(data, visual_key, now_ms, artwork);
+    return;
+  }
   this->buffer_info_[this->transition_buffer_] = {
       visual_key, data.artwork_identity, data.artwork_revision,
       BufferKind::kArtwork, 0, 0, 0};
@@ -208,13 +210,12 @@ bool NowPlayingPresentation::StartArtworkTransition_(
     this->buffer_info_[this->front_buffer_] =
         this->buffer_info_[this->transition_buffer_];
     this->StartTextTransition_(data, now_ms);
-    return true;
+    return;
   }
   this->StageMetadata_(data);
   this->transition_kind_ = TransitionKind::kArtwork;
   this->crossfade_ = 0;
   this->visual_timeline_.Start(now_ms, kArtworkTransitionMs);
-  return true;
 }
 
 void NowPlayingPresentation::StartTextTransition_(const NowPlayingData &data,
@@ -230,6 +231,7 @@ void NowPlayingPresentation::StartTextTransition_(const NowPlayingData &data,
 bool NowPlayingPresentation::TransitionMatches_(const NowPlayingData &data) const {
   return VisualKey_(data) == VisualKey_(this->transition_data_) &&
          data.media_identity == this->transition_data_.media_identity &&
+         data.artwork_known == this->transition_data_.artwork_known &&
          data.has_artwork_identity == this->transition_data_.has_artwork_identity &&
          data.artwork_identity == this->transition_data_.artwork_identity &&
          data.artwork_availability == this->transition_data_.artwork_availability &&
@@ -357,9 +359,8 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
     }
   } else {
     // Never finish a staged presentation against a newer source sample. A
-    // pending replacement deliberately restores the retained presentation;
-    // a failed, idle, or newer ready sample is then handled below as its own
-    // transition from that same coherent front buffer.
+    // replacement with unresolved artwork restores the retained front;
+    // a resolved replacement or status change can transition from that front.
     if (this->transition_kind_ != TransitionKind::kNone &&
         !this->TransitionMatches_(this->snapshot_)) {
       this->CancelTransition_();
@@ -369,33 +370,26 @@ void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now
     this->AdvanceTransition_(now_ms);
     if (this->transition_kind_ == TransitionKind::kNone) {
       const BufferInfo &front = this->buffer_info_[this->front_buffer_];
-      const bool pending_artwork =
-          ShowsMetadata(this->displayed_) && this->snapshot_.has_artwork_identity &&
-          this->snapshot_.artwork_availability == ArtworkAvailability::kPending;
-      if (pending_artwork) {
-        if (this->snapshot_.source_state == NowPlayingSourceState::kReady &&
-            this->displayed_.source_state == NowPlayingSourceState::kStale) {
+      const auto availability = snapshot.artwork_availability;
+      const bool ready_artwork =
+          snapshot.has_artwork_identity && availability == ArtworkAvailability::kReady;
+      const bool unresolved_artwork =
+          snapshot.source_state == NowPlayingSourceState::kReady && ShowsMetadata(snapshot) &&
+          (!snapshot.artwork_known ||
+           (snapshot.has_artwork_identity && !ready_artwork && availability != ArtworkAvailability::kFailed));
+      if (unresolved_artwork) {
+        if (this->displayed_.source_state == NowPlayingSourceState::kStale) {
           this->displayed_.publication_time_ms = now_ms;
           this->displayed_.source_state = NowPlayingSourceState::kReady;
         }
-      } else if (front.visual_key != desired_key) {
-        if (this->snapshot_.has_artwork_identity &&
-            this->snapshot_.artwork_availability == ArtworkAvailability::kReady) {
-          if (!this->StartArtworkTransition_(this->snapshot_, desired_key, now_ms, artwork))
-            this->StartIdentityTransition_(this->snapshot_, desired_key, now_ms, artwork);
-        } else {
-          this->StartIdentityTransition_(this->snapshot_, desired_key, now_ms, artwork);
-        }
-      } else if (this->snapshot_.has_artwork_identity &&
-                 this->snapshot_.artwork_availability == ArtworkAvailability::kReady &&
-                 !(front.kind == BufferKind::kArtwork &&
-                   front.artwork_identity == this->snapshot_.artwork_identity &&
-                   front.artwork_revision == this->snapshot_.artwork_revision)) {
-        if (!this->StartArtworkTransition_(this->snapshot_, desired_key, now_ms, artwork))
-          this->StartIdentityTransition_(this->snapshot_, desired_key, now_ms, artwork);
-      } else if (front.kind == BufferKind::kArtwork &&
-                 this->snapshot_.has_artwork_identity &&
-                 this->snapshot_.artwork_availability == ArtworkAvailability::kFailed) {
+      } else if (ready_artwork &&
+                 (front.visual_key != desired_key || front.kind != BufferKind::kArtwork ||
+                  front.artwork_identity != snapshot.artwork_identity ||
+                  front.artwork_revision != snapshot.artwork_revision)) {
+        this->StartArtworkTransition_(snapshot, desired_key, now_ms, artwork);
+      } else if (front.visual_key != desired_key ||
+                 (front.kind == BufferKind::kArtwork && snapshot.has_artwork_identity &&
+                  availability == ArtworkAvailability::kFailed)) {
         this->StartIdentityTransition_(this->snapshot_, desired_key, now_ms, artwork);
       } else if (TextChanged(this->displayed_, this->snapshot_)) {
         this->StartTextTransition_(this->snapshot_, now_ms);

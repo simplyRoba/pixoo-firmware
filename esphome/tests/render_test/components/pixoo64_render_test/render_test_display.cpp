@@ -2818,32 +2818,83 @@ void RenderTestDisplay::setup() {
                source.eligibility == std::vector<bool>{true, false, true};
       valid &= render_music(22) && this->framebuffer_ == first_pair &&
                source.reads == before_reads + 2 && source.copies == before_copies + 1;
-      this->content_controller_->HideBaseContent(23);
 
-      source.current = source.replacement;
-      valid &= render_preparation(100, outgoing.id().c_str()) &&
-               render_music(101) && is_solid(outgoing.color);
+      const auto pending = source.replacement;
+      auto unknown = pending;
+      unknown.artwork_known = false;
+      unknown.has_artwork_identity = false;
+      unknown.artwork_identity = 0;
+      unknown.artwork_availability = ArtworkAvailability::kNone;
+      // Once visible, retain the previous cover and text through each unresolved sample.
+      source.current = unknown;
+      valid &= render_music(23) && this->framebuffer_ == first_pair &&
+               render_music(625) && this->framebuffer_ == first_pair;
+      source.current = pending;
+      valid &= render_music(626) && this->framebuffer_ == first_pair;
+      source.current = b;  // Nominally ready, but the slot was recycled.
+      valid &= render_music(627) && this->framebuffer_ == first_pair &&
+               render_music(1327) && this->framebuffer_ == first_pair;
+      source.slot_revision = 2;
+      valid &= render_music(1328) && this->framebuffer_ == first_pair && render_music(2028);
+      const auto second_pair = this->framebuffer_;
+      this->content_controller_->HideBaseContent(2029);
+      source.slot_revision = 2;
+      valid &= render_music(2030) && this->framebuffer_ == second_pair &&
+               second_pair[0] == 0 && second_pair[1] == 0 && second_pair[2] == 255;
+      this->content_controller_->HideBaseContent(2031);
+
+      // Compare all pixels against the shared Loading renderer for the same
+      // label and elapsed preparation time, including the animated edge.
+      cold.set_label(dashboard.label());
+      valid &= render_preparation(2100, cold.id().c_str());
+      const auto named_loading_start = this->framebuffer_;
+      valid &= render_preparation(5100, cold.id().c_str());
+      const auto named_loading_deadline = this->framebuffer_;
+      valid &= render_preparation(5166, cold.id().c_str());
+      const auto named_loading_later = this->framebuffer_;
+      valid &= is_global_loading(named_loading_start) && is_global_loading(named_loading_deadline) &&
+               same_loading_text(first_loading_frame, named_loading_start, kLoadTitleY, kLoadLabelY) &&
+               !same_loading_text(first_loading_frame, named_loading_start, kLoadLabelY, kLoadTextEndY) &&
+               named_loading_deadline != named_loading_later;
+      this->content_controller_->HideBaseContent(5167);
+      cold.set_label("Forecast");
+
+      source.current = unknown;
+      const int unresolved_copies = source.copies;
+      valid &= render_preparation(5200, outgoing.id().c_str()) && render_music(5201) &&
+               is_solid(outgoing.color) && outgoing.services;
+      source.current = pending;
+      valid &= render_music(8200) && is_solid(outgoing.color) && outgoing.services &&
+               render_music(8201) && this->framebuffer_ == named_loading_deadline && !outgoing.services &&
+               render_music(8267) && this->framebuffer_ == named_loading_later &&
+               source.copies == unresolved_copies;
+      source.current = b;
+      source.slot_revision = 2;
+      valid &= render_music(8268) && this->framebuffer_ == second_pair;
+      this->content_controller_->HideBaseContent(8269);
+
       source.current = a;
+      source.slot_revision = 2;
+      valid &= render_music(8300) && this->framebuffer_ == named_loading_start;
+      this->content_controller_->HideBaseContent(8301);
+      valid &= render_preparation(8400, outgoing.id().c_str()) &&
+               render_music(8401) && is_solid(outgoing.color) && outgoing.services;
       source.slot_revision = 1;
       source.replace_after_read = true;
       source.evict_before_copy = true;
       const int outgoing_hides = outgoing.hide_count;
       const int stale_copies = source.copies;
-      // A stale slot at the grace deadline cannot commit fallback or hide the
-      // outgoing dashboard. The next frame can commit a newly resolved pair.
-      valid &= render_music(3101) && is_solid(outgoing.color) && outgoing.services &&
-               outgoing.hide_count == outgoing_hides && source.copies == stale_copies + 1;
-      source.current = b;
-      source.slot_revision = 2;
-      valid &= render_music(3102) && this->framebuffer_[0] == 0 &&
-               this->framebuffer_[1] == 0 && this->framebuffer_[2] == 255 &&
+      const auto eligibility = source.eligibility;
+      valid &= render_music(11401) && this->framebuffer_ == named_loading_deadline && !outgoing.services &&
+               outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 1;
+      source.current = a;
+      valid &= render_music(11467) && this->framebuffer_ == named_loading_later &&
                outgoing.hide_count == outgoing_hides + 1 && source.copies == stale_copies + 2 &&
-               source.eligibility == std::vector<bool>{true, false, true, false, true};
-      const auto second_pair = this->framebuffer_;
-      this->content_controller_->HideBaseContent(3103);
-      source.slot_revision = 2;
-      valid &= render_music(3104) && this->framebuffer_ == second_pair;
-      this->content_controller_->HideBaseContent(3105);
+               source.eligibility == eligibility;
+      source.current = b;
+      valid &= render_music(11468) && this->framebuffer_ == second_pair &&
+               source.copies == stale_copies + 3 && source.eligibility == eligibility;
+      this->content_controller_->HideBaseContent(11469);
       dashboard.set_source(this->now_playing_source_);
       if (!valid) {
         std::printf("render test: FAILED now-playing first title/cover handoff\n");

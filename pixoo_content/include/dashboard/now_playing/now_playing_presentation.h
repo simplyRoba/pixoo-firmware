@@ -79,8 +79,8 @@ class NowPlayingPresentation {
                          NowPlayingPresentationArtwork &artwork, bool require_artwork);
   void StartIdentityTransition_(const NowPlayingData &data, uint64_t visual_key,
                                  uint32_t now_ms, NowPlayingPresentationArtwork &artwork);
-  bool StartArtworkTransition_(const NowPlayingData &data, uint64_t visual_key,
-                                uint32_t now_ms, NowPlayingPresentationArtwork &artwork);
+  void StartArtworkTransition_(const NowPlayingData &data, uint64_t visual_key,
+                               uint32_t now_ms, NowPlayingPresentationArtwork &artwork);
   void StartTextTransition_(const NowPlayingData &data, uint32_t now_ms);
   void StageMetadata_(const NowPlayingData &data);
   bool TransitionMatches_(const NowPlayingData &data) const;

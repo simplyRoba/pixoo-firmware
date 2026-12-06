@@ -201,10 +201,14 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
       duration_in_burst ? duration_.present : data_.has_duration;
   const uint32_t effective_duration_ms =
       duration_in_burst ? duration_.value : data_.duration_ms;
-  const bool effective_art =
-      artwork_in_burst ? artwork_.present : data_.has_artwork_identity;
-  const uint64_t effective_art_id =
-      artwork_in_burst ? artwork_.value : data_.artwork_identity;
+  const bool fresh_root = playback_in_burst &&
+                          data_.source_state != NowPlayingSourceState::kReady;
+  // Retained stale artwork belongs to the disconnected view, not the fresh
+  // root, unless the artwork reference was replayed in the new burst.
+  const bool effective_art = artwork_in_burst ? artwork_.present
+                                             : !fresh_root && data_.has_artwork_identity;
+  const uint64_t effective_art_id = !effective_art ? 0
+      : artwork_in_burst ? artwork_.value : data_.artwork_identity;
   const bool effective_explicit =
       id_seen ? staged_has_explicit_id_ : current_has_explicit_id_;
   const uint64_t retained_identity = effective_explicit
@@ -214,12 +218,11 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
                               effective_duration_ms, effective_art, effective_art_id);
   const bool new_generation =
       changed_explicit || (!effective_explicit && retained_identity != data_.media_identity);
-  const bool fresh_root = playback_in_burst &&
-                          data_.source_state != NowPlayingSourceState::kReady;
-  if (new_generation || fresh_root)
+  if (new_generation || fresh_root || artwork_in_burst) {
     next.artwork_known = artwork_in_burst;
-  else if (artwork_in_burst)
-    next.artwork_known = true;
+    next.has_artwork_identity = artwork_in_burst && artwork_.present;
+    next.artwork_identity = next.has_artwork_identity ? artwork_.value : 0;
+  }
 
   if (new_generation) {
     ++next.media_generation;
@@ -227,18 +230,12 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
     next.artist = artist_in_burst ? artist_.value : data_.artist;
     next.has_duration = duration_in_burst && duration_.present;
     next.duration_ms = next.has_duration ? duration_.value : 0;
-    next.has_artwork_identity = artwork_in_burst && artwork_.present;
-    next.artwork_identity = next.has_artwork_identity ? artwork_.value : 0;
   } else {
     if (title_in_burst) next.title = title_.value;
     if (artist_in_burst) next.artist = artist_.value;
     if (duration_in_burst) {
       next.has_duration = duration_.present;
       next.duration_ms = duration_.present ? duration_.value : 0;
-    }
-    if (artwork_in_burst) {
-      next.has_artwork_identity = artwork_.present;
-      next.artwork_identity = artwork_.present ? artwork_.value : 0;
     }
   }
 

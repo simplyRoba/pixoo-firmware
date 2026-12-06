@@ -5,6 +5,7 @@
 
 #include "esphome/components/pixoo64_content/blend_canvas.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/log.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -160,7 +161,14 @@ Dashboard::PreparationState NowPlayingDashboard::PrepareToShow(uint32_t now_ms) 
 
   ArtworkBridge artwork(*this);
   this->first_frame_prepared_ = this->presentation_.PrepareInitial(snapshot.data, now_ms, artwork);
-  return this->first_frame_prepared_ ? PreparationState::kReady : PreparationState::kRetryHandoff;
+  if (!this->first_frame_prepared_)
+    return PreparationState::kPreparing;
+  if (ShowsMetadata(snapshot.data)) {
+    ESP_LOGD("pixoo64.now_playing", "artwork at entry: %s",
+             !snapshot.data.has_artwork_identity ? "no cover supplied" :
+             snapshot.data.artwork_availability == ArtworkAvailability::kFailed ? "failed" : "cover ready");
+  }
+  return PreparationState::kReady;
 }
 
 uint8_t NowPlayingDashboard::Red_(uint16_t pixel) {

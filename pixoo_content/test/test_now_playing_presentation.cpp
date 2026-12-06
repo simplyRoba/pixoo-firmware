@@ -294,16 +294,74 @@ static void test_presentation_copy_failure_and_recovery() {
   Model m; Artwork a; a.success = false;
   m.Update(Data(), 0, a); IsKind(m, Kind::kNone);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(Model::BufferKind::kPlaceholder), static_cast<int>(m.Front().kind));
-  m.Update(Data(), 10, a); // Same placeholder content: failed copy does not fade.
+  m.Update(Data(), 10, a); // Keep the existing fallback while the copy misses.
   IsKind(m, Kind::kNone);
   TEST_ASSERT_EQUAL_INT(2, a.copies);
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
   a.success = true; m.Update(Data(), 20, a); IsKind(m, Kind::kArtwork);
   m.Update(Data(), 720, a);
   TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
-  a.success = false; auto d = Data(2, "B");
-  m.Update(d, 800, a); IsKind(m, Kind::kIdentityPlaceholder);
-  m.Update(d, 1400, a); Title(m, "B");
-  TEST_ASSERT_EQUAL_UINT64(0, m.Front().artwork_identity);
+}
+static void test_presentation_retains_track_when_ready_artwork_copy_misses() {
+  for (uint64_t identity : {1u, 2u}) {
+    Model m; Artwork a;
+    m.Update(ArtistData(1, "A", "Artist A"), 0, a);
+    const int front = m.FrontIndex();
+    auto d = ArtistData(2, "B", "Artist B");
+    d.artwork_identity = identity;
+    d.artwork_revision = 2;
+    a.success = false;
+    for (uint32_t tick : {800u, 5000u}) {
+      m.Update(d, tick, a);
+      IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+      FrontArtwork(m, front, 1, 1);
+      TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+    }
+    TEST_ASSERT_EQUAL_INT(3, a.copies);
+    a.success = true;
+    a.content = 2;
+    m.Update(d, 5010, a); IsKind(m, Kind::kArtwork);
+    m.Update(d, 5710, a); IsKind(m, Kind::kNone);
+    Title(m, "B"); Artist(m, "Artist B");
+    FrontArtwork(m, 1 - front, identity, 2);
+    TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+  }
+}
+static void test_presentation_unknown_artwork_retains_track_until_resolved_absence() {
+  Model m; Artwork a;
+  m.Update(ArtistData(1, "A", "Artist A"), 0, a);
+  const int front = m.FrontIndex();
+  auto d = ArtistData(2, "B", "Artist B");
+  d.artwork_known = false;
+  d.has_artwork_identity = false;
+  d.artwork_availability = ArtworkAvailability::kNone;
+  m.Update(d, 100, a);
+  m.Update(d, 7000, a);
+  IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+  FrontArtwork(m, front, 1, 1);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+  d.artwork_known = true;
+  m.Update(d, 7010, a); IsKind(m, Kind::kIdentityPlaceholder);
+  m.Update(d, 7610, a); IsKind(m, Kind::kNone);
+  Title(m, "B"); Artist(m, "Artist B");
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+}
+static void test_presentation_status_does_not_wait_for_artwork() {
+  Model m; Artwork a; auto d = Data();
+  m.Update(d, 0, a);
+  // Idle can arrive before the source has cleared or invalidated the old cover.
+  d.playback_state = PlaybackState::kIdle;
+  d.artwork_known = false;
+  a.success = false;
+  m.Update(d, 100, a); IsKind(m, Kind::kIdentityPlaceholder);
+  m.Update(d, 700, a);
+  TEST_ASSERT_TRUE(m.Displayed().playback_state == PlaybackState::kIdle);
+  TEST_ASSERT_FALSE(Model::ShowsMetadata(m.Displayed()));
+  d = {};
+  d.source_state = NowPlayingSourceState::kOffline;
+  m.Update(d, 800, a);
+  m.Update(d, 1400, a);
+  TEST_ASSERT_TRUE(m.Displayed().source_state == NowPlayingSourceState::kOffline);
 }
 static void test_presentation_placeholder_to_ready() {
   Model m; Artwork a; auto d = Data();
@@ -505,6 +563,9 @@ void RunNowPlayingPresentationTests() {
   RUN_TEST(test_presentation_revision_and_stable_media);
   RUN_TEST(test_presentation_equal_content_adopts_identity);
   RUN_TEST(test_presentation_copy_failure_and_recovery);
+  RUN_TEST(test_presentation_retains_track_when_ready_artwork_copy_misses);
+  RUN_TEST(test_presentation_unknown_artwork_retains_track_until_resolved_absence);
+  RUN_TEST(test_presentation_status_does_not_wait_for_artwork);
   RUN_TEST(test_presentation_placeholder_to_ready);
   RUN_TEST(test_presentation_interrupt_restores_coherence);
   RUN_TEST(test_presentation_artist_only_keeps_cover_and_title);

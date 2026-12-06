@@ -33,15 +33,15 @@ class Dashboard {
   virtual void Prepare(uint32_t now_ms) { (void) now_ms; }
   virtual void CancelPreparation(uint32_t now_ms) { (void) now_ms; }
   // Unavailable indicates a known blocker, not just data still in flight.
-  enum class PreparationState { kPreparing, kReady, kUnavailable, kRetryHandoff };
+  enum class PreparationState { kPreparing, kReady, kUnavailable };
   virtual PreparationState GetPreparationState() const {
     return this->available() ? PreparationState::kReady
                              : PreparationState::kUnavailable;
   }
   bool ReadyToShow() const { return this->GetPreparationState() == PreparationState::kReady; }
   // Called at the base-frame handoff, before the outgoing dashboard is hidden.
-  // kReady commits via OnShow in this frame; kRetryHandoff defers the switch
-  // when a seemingly ready presentation could not be staged coherently.
+  // kReady commits via OnShow in this frame. If staging is incomplete, the
+  // dashboard remains kPreparing and the usual grace period applies.
   virtual PreparationState PrepareToShow(uint32_t now_ms) {
     (void) now_ms;
     return this->GetPreparationState();

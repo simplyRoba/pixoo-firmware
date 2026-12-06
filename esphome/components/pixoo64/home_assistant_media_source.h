@@ -74,11 +74,9 @@ protected:
     kPositionUpdatedAt = 1u << 5,
     kEntityPicture = 1u << 6,
   };
-  static constexpr uint8_t kAllInitialFields = (1u << 7) - 1;
-
   void RegisterSubscriptions_();
   void BeginInitialSnapshot_();
-  void CompleteInitialSnapshot_();
+  void CompleteInitialSnapshot_(bool sweep_ended);
   void MarkInitialField_(InitialField field);
   void SetTransportConnected_(bool connected, uint32_t now_ms);
   void ResetState_(uint32_t now_ms);
@@ -142,6 +140,7 @@ protected:
   bool initial_snapshot_started_{false};
   bool initial_snapshot_complete_{false};
   bool initial_root_seen_{false};
+  bool initial_track_may_have_changed_{false};
   uint8_t initial_fields_seen_{0};
   pixoo::now_playing::PlaybackState initial_root_state_{
       pixoo::now_playing::PlaybackState::kUnknown};
