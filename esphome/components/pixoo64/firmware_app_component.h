@@ -24,6 +24,8 @@
 
 namespace esphome::pixoo64 {
 
+class Pixoo64Panel;
+
 namespace adapters {
 class MicrophoneAdapter;
 class RtttlSoundPlayer;
@@ -50,10 +52,7 @@ class FirmwareAppComponent final : public PollingComponent,
     return setup_priority::DATA - 2.0f;
   }
 
-  void set_panel(pixoo::PanelPort *panel) { this->panel_ = panel; }
-  void set_panel_component(Component *panel_component) {
-    this->panel_component_ = panel_component;
-  }
+  void set_panel(Pixoo64Panel *panel) { this->panel_ = panel; }
   void set_renderer(pixoo::RenderPort *renderer) { this->renderer_ = renderer; }
   void set_sound_player(adapters::RtttlSoundPlayer *sound_player) {
     this->sound_player_ = sound_player;
@@ -157,8 +156,7 @@ class FirmwareAppComponent final : public PollingComponent,
   void StopWorker_();
   void PublishFrameMetrics_();
 
-  pixoo::PanelPort *panel_{nullptr};
-  Component *panel_component_{nullptr};
+  Pixoo64Panel *panel_{nullptr};
   pixoo::RenderPort *renderer_{nullptr};
   adapters::RtttlSoundPlayer *sound_player_{nullptr};
   adapters::MicrophoneAdapter *microphone_{nullptr};

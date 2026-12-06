@@ -1029,7 +1029,6 @@ async def to_code(config):
     app = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(app, config)
     cg.add(app.set_panel(panel))
-    cg.add(app.set_panel_component(panel))
     cg.add(app.set_renderer(renderer))
     if CONF_FRAME_METRICS in config:
         frame_metrics = config[CONF_FRAME_METRICS]

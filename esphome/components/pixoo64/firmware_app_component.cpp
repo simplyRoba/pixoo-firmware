@@ -28,7 +28,7 @@ FirmwareAppComponent::~FirmwareAppComponent() {
 }
 
 void FirmwareAppComponent::setup() {
-  if (this->panel_ == nullptr || this->panel_component_ == nullptr ||
+  if (this->panel_ == nullptr ||
       this->renderer_ == nullptr || this->light_ == nullptr ||
       this->dashboard_select_ == nullptr) {
     ESP_LOGE(TAG, "panel, renderer, light, and dashboard select are required");
@@ -54,7 +54,7 @@ void FirmwareAppComponent::setup() {
   const std::string dashboard_id = this->dashboard_select_->current_option().c_str();
 
   this->worker_.reset(new (std::nothrow) RenderWorker(
-      *static_cast<Pixoo64Panel *>(this->panel_component_),
+      *this->panel_,
       *this->renderer_, this->frame_metrics_window_ms_));
   if (!this->worker_) {
     ESP_LOGE(TAG, "render worker allocation failed");
