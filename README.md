@@ -9,12 +9,9 @@
   <img src="https://img.shields.io/github/stars/simplyRoba/pixoo-firmware" alt="GitHub Repo stars" />
 </p>
 
-Open, Home Assistant-connected replacement firmware for the ESP32 in a Pixoo64,
-with animated dashboards, weather, now-playing artwork, notifications, and
-reactions—without the Divoom app or cloud.
+Open, Home Assistant-connected replacement firmware for the ESP32 in a Pixoo64, with animated dashboards, weather, now-playing artwork, notifications, and reactions—without the Divoom app or cloud.
 
-It uses ESPHome for networking, provisioning, OTA, and the native API while
-retaining the panel MCU that refreshes the LEDs.
+It uses ESPHome for networking, provisioning, OTA, and the native API while retaining the panel MCU that refreshes the LEDs.
 
 <p align="center">
   <img src="docs/images/readme-showcase.png" width="900" alt="Five Pixoo64 firmware displays: daylight weather landscape, Nightfall by Neon Echo now playing, color waveform, analog clock with Door open warning, and celebration reaction over weather.">
@@ -23,22 +20,16 @@ retaining the panel MCU that refreshes the LEDs.
 
 ## Compatibility
 
-**Tested/documented target:** a Divoom Pixoo64 with a `Pixoo64-Wifi Mainboard`
-REV1.1 (`20210318`), ESP32-WROVER-IE, 8 MB flash, and the `Pixoo64 Wifi
-LEDBoard` REV1.0 (`20210525`). Other board revisions and variants are unknown.
+**Tested/documented target:** a Divoom Pixoo64 with a `Pixoo64-Wifi Mainboard` REV1.1 (`20210318`), ESP32-WROVER-IE, 8 MB flash, and the `Pixoo64 Wifi LEDBoard` REV1.0 (`20210525`). Other board revisions and variants are unknown.
 
 ## Features
 
-- Wi-Fi captive-portal provisioning, ESPHome native API encryption, and
-  password-protected OTA updates
-- Home Assistant controls for panel power/brightness, solar brightness scheduling,
-  timezone, weather location and refresh interval, dashboard selection, and sounds
-- Home Assistant `media_player.*` now-playing dashboard with cover artwork and
-  playback progress
+- Wi-Fi captive-portal provisioning, ESPHome native API encryption, and password-protected OTA updates
+- Home Assistant controls for panel power/brightness, solar brightness scheduling, timezone, weather location and refresh interval, dashboard selection, and sounds
+- Home Assistant `media_player.*` now-playing dashboard with cover artwork and playback progress
 - Weather, microphone equalizer, and clock dashboards, plus a stopwatch and timer
 - [DDP image-input dashboard](docs/manual.md#controls-and-features)
-- Notifications, animated reactions, buzzer sounds, front-button controls, and
-  diagnostic entities
+- Notifications, animated reactions, buzzer sounds, front-button controls, and diagnostic entities
 
 ## Documentation
 
@@ -50,9 +41,7 @@ LEDBoard` REV1.0 (`20210525`). Other board revisions and variants are unknown.
 
 
 > [!NOTE]
-> This independent project is not
-affiliated with or endorsed by Divoom; the Divoom and Pixoo64 names identify the
-supported hardware.
+> This independent project is not affiliated with or endorsed by Divoom; the Divoom and Pixoo64 names identify the supported hardware.
 
 Copyright (C) 2026 simplyRoba.
 
