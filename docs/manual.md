@@ -19,7 +19,7 @@ Disconnect power before attaching wires. Connect a common ground and cross the s
 
 ## Backup before any write
 
-A complete full-flash backup created by you from the same unit before changing its flash is the only restore image this documentation uses. A dump may contain plaintext credentials; keep it private and do not commit or publish it.
+Before writing to flash, make a full backup of this display's flash memory. If you need to restore the display, use only that backup. A dump may contain plaintext credentials; keep it private and do not commit or publish it.
 
 1. Put the ESP32 in ROM download mode: bridge `IO0` to `GND`, cold-power the display through USB-C while holding the bridge, then release it.
 2. Capture the full flash and its SHA-256 checksum:
@@ -56,20 +56,35 @@ After a successful first boot, the fallback access point is named `Pixoo64 Setup
 
 Home Assistant, other native-API clients, and the [ESPHome updater](#ota-update) use the device's `api_encryption_key`. The updater will not send firmware without an encrypted connection authenticated with that key. Replace the example values in your local `esphome/secrets.yaml` before flashing and keep that file private.
 
-The configured Home Assistant/native-API surface includes:
+### Home Assistant controls and API actions
 
-- `Pixoo64 Panel` power and brightness (native light flash requests are ignored); `Solar Brightness`; `Day Brightness`; `Night Brightness`; dashboard and timezone selects; location and weather-refresh settings; a sound switch; and diagnostic sensors.
-- `notify` (message, title, severity, duration, sound; pass an empty string for no title or sound), `reaction`, `clear_overlay_queue`, `now_playing_configure` (`entity_id`, `home_assistant_url`), `now_playing_clear`, `stopwatch_start`, `timer_start` (`duration_seconds`, integer seconds, 1–5,999), `timing_pause`, `timing_resume`, `timing_stop`, `timing_minimize`, `timing_show`, and `reboot` API actions. `reboot` safely restarts the device without clearing persisted preferences. An empty notification title keeps the one-line banner; a title adds a line above the message. Notifications support `info`, `success`, `warning`, and `error`. Reactions are `laughing`, `love`, `crying`, `angry`, `poop`, `approve`, `disapprove`, `celebrate`, `thinking`, `surprised`, `fire`, and `eyes`.
+Use `Pixoo64 Panel` for power and brightness (native light flash requests are ignored). Home Assistant also provides `Solar Brightness`, `Day Brightness`, `Night Brightness`, dashboard and timezone selectors, location and weather-refresh settings, a sound switch, and diagnostic sensors.
 
-`now_playing_configure` stores one `media_player.*` entity ID and the Home Assistant HTTP base URL used for relative artwork references. The URL must be absolute `http://` or `https://`, with no query, fragment, or embedded credentials; include any reverse-proxy path prefix. The firmware does not derive it from the native API connection. With an HTTPS base, a plain HTTP artwork URL shows the fallback cover without making a request. An HTTP base permits both HTTP and HTTPS covers. A successful configure or clear action safely reboots the display. Playback metadata uses the encrypted native API; artwork is fetched only while the now-playing dashboard is preparing to appear or is visible and a reference is pending. Supported JPEG and PNG bodies must be no larger than 512 KiB, with source dimensions no greater than 4096 pixels per axis. Baseline and progressive JPEG support 8-bit Huffman-coded grayscale, RGB, and YCbCr images with one or three components and ordinary sampling; arithmetic-coded, lossless, and 12-bit JPEG are unsupported. Progressive JPEG consumes all scans before producing the final image, with limits of 64 scans, 3.25 MiB of decode memory, and a 10-second cooperatively checked decode deadline. Its full-resolution intermediate buffers can exceed the memory budget well below the dimension limit, even for a small encoded body. These limits do not guarantee on-device decode latency. Animated or interlaced PNG and PNG bodies with an alpha channel or `tRNS` transparency are rejected. An explicitly empty artwork reference, an unsupported image, or a failed download uses a deterministic 64×64 fallback. If Home Assistant never sends the artwork field for a playing track, entry remains on `Loading`.
+- **Send a notification:** Call `notify` with `message`, `title`, `severity`, `duration` (whole seconds), and `sound`. An empty `title` gives a one-line banner; otherwise the title appears above the message. Set `severity` to `info`, `success`, `warning`, or `error`. For `sound`, pass an empty string for silence or use `chirp`, `success`, `pling1`, `pling2`, `pling3`, `pling4`, `alarm1`, `alarm2`, or `alarm3`.
+- **Show a reaction:** Call `reaction` with `reaction` set to `laughing`, `love`, `crying`, `angry`, `poop`, `approve`, `disapprove`, `celebrate`, `thinking`, `surprised`, `fire`, or `eyes`. Use `clear_overlay_queue` to clear notifications and reactions.
+- **Use a timer or stopwatch:** Call `timer_start` with `duration_seconds` (an integer from 1 to 5,999), or call `stopwatch_start`. Both use `timing_pause`, `timing_resume`, `timing_stop`, `timing_minimize`, and `timing_show`.
+- **Configure Now Playing:** Call `now_playing_configure` with one `media_player.*` entity as `entity_id` and the Home Assistant base URL as `home_assistant_url`. The display uses this URL for relative artwork links; it cannot infer it from the native API connection. Supply an absolute `http://` or `https://` URL, including any reverse-proxy path prefix but no query, fragment, or embedded credentials. Use `now_playing_clear` to clear these settings. Either action reboots the display on success.
+- **Restart the display:** `reboot` restarts it without clearing saved preferences.
+
+### Now Playing artwork
+
+When you open Now Playing for a playing track, the screen stays on `Loading` if Home Assistant hasn't sent the artwork field. If it sends an empty field, the dashboard opens with a generated 64×64 fallback cover. A failed download or unsupported image also uses a generated cover.
+
+Playback metadata arrives over the encrypted native API. The display fetches pending artwork only while Now Playing is preparing to open or is on screen. With an HTTPS base URL, it shows the fallback cover for an HTTP artwork URL without making a request. An HTTP base URL permits both HTTP and HTTPS artwork.
+
+JPEG and PNG files must be no larger than 512 KiB and no wider or taller than 4096 pixels.
+
+- **JPEG:** Baseline and progressive JPEG support 8-bit Huffman-coded grayscale, RGB, and YCbCr images with one or three components and ordinary sampling. Arithmetic-coded, lossless, and 12-bit JPEGs are unsupported.
+- **Progressive JPEG:** The decoder reads all scans before displaying the image. It accepts up to 64 scans and uses at most 3.25 MiB of decode memory. Full-resolution buffers can exceed that budget even for a small file well below the dimension limit. The decoder checks its 10-second deadline periodically, so 10 seconds is not a guaranteed upper bound on decode time.
+- **PNG:** Animated or interlaced PNGs and those with an alpha channel or `tRNS` transparency are unsupported.
 
 ## Controls and features
 
 `Solar Brightness` is an opt-in schedule, not a lux sensor. Using SNTP and the saved location, it blends from Night Brightness (20% by default) at -6° to Day Brightness (100% by default) at +6° solar elevation. Both accept 5–100%. Missing time or location keeps the current brightness; the schedule never changes power. Turning the panel on or off leaves Solar Brightness and the saved manual level unchanged. Changing brightness manually turns Solar Brightness off; switching Solar Brightness off directly saves the current level as the manual level.
 
-The power button toggles the panel when released after 50–2,000 ms. The brightness button cycles 25%, 50%, 75%, and 100% after 50–1,999 ms; manual adjustment disables Solar Brightness. Releasing it after **2–10 seconds** toggles Solar Brightness without changing power. Other hold lengths do nothing. While a timer or stopwatch is full-screen without an overlay, a short brightness press pauses or resumes it, and a 2–10-second hold stops and closes it. A short press dismisses a finished timer.
+**Power button:** Release after 50 ms to 2 seconds to toggle the panel. Release after **10 to 60 seconds** to reset ESPHome preferences and reboot. Both ranges include their endpoints; other hold times do nothing. After a reset, check your Wi-Fi setup and saved settings. Exactly what gets cleared depends on ESPHome.
 
-A power-button hold released after **10–60 seconds**, inclusive, resets ESPHome preferences and safely reboots. Holds shorter than 50 ms, from 2,001–9,999 ms, or longer than 60 seconds have no defined firmware action. The reset occurs on release. Its exact storage scope is an ESPHome implementation detail; verify the resulting provisioning and settings state after reset.
+**Brightness button:** A press of 50–1,999 ms cycles through 25%, 50%, 75%, and 100% brightness; manual adjustment disables Solar Brightness. Releasing the button after **2–10 seconds** toggles Solar Brightness without changing power. Other hold lengths do nothing. While a timer or stopwatch is full-screen without an overlay, a short brightness press pauses or resumes it, and a 2–10-second hold stops and closes it. A short press dismisses a finished timer.
 
 Available dashboards are:
 
@@ -85,7 +100,11 @@ Available dashboards are:
 - shadow clock
 - DDP
 
-Weather needs configured location and network access; equalizer views use the panel microphone. If a saved dashboard is no longer in the catalog, the display starts on the analog clock. Selecting Now Playing shows `Loading` with its name immediately if the incoming presentation is not ready. Other requested dashboards can keep the previous dashboard on screen for about 3 seconds while they prepare. If the source reports that it is unavailable, the wait reaches that limit, or there is no previous dashboard to show, the display shows `Loading` with the requested dashboard's name. It keeps trying and switches automatically when the dashboard is ready. Selecting a dashboard that does not use the microphone turns it off immediately, even if the previous equalizer is still on screen. Notifications, reactions, and sound are exposed through the native API.
+Weather needs configured location and network access; equalizer views use the panel microphone. If a saved dashboard is no longer in the catalog, the display starts on the analog clock.
+
+If the dashboard you select isn't ready, the previous dashboard can stay on screen for up to about three seconds. If the new dashboard still isn't ready then, you'll see `Loading` and its name. `Loading` appears without that wait if you selected Now Playing, the dashboard reports it's unavailable, or there's no previous dashboard to show. The selected dashboard opens when it's ready; you don't need to select it again.
+
+Selecting a dashboard that does not use the microphone turns the microphone off immediately, even if the previous equalizer is still on screen.
 
 If Home Assistant disconnects while Now Playing is waiting for new artwork, the displayed track keeps its title and cover, shows an amber warning, and stops advancing its progress bar.
 
@@ -143,7 +162,7 @@ The configured serial logger uses 115200 baud. The USB-C connector itself does n
 - **Weather is unavailable:** check location, Wi-Fi, and the external weather service. The weather dashboard requests fresh data while preparing or visible.
 - **Solar Brightness does not change:** verify SNTP time has synchronized and Latitude and Longitude are valid. This is a solar schedule, not a response to room lighting.
 - **Now-playing shows unconfigured:** invoke `now_playing_configure` with a valid `media_player.*` entity and the Home Assistant HTTP base URL to use for relative artwork references.
-- **Metadata appears without cover artwork:** check the resolved artwork URL from the display's network. It must return HTTP 200 without a redirect. For HTTPS, the certificate must match the URL hostname and the server must supply a chain trusted by the firmware's bundled public certificate authorities. Self-signed certificates and private certificate authorities are not trusted by the production build. The response must satisfy the [artwork format and resource limits](#wi-fi-home-assistant-and-api-credentials). Progressive JPEG can fail the decode-memory or work limits even when its encoded body is small; re-encode or resize the image if necessary.
+- **Metadata appears without cover artwork:** check the resolved artwork URL from the display's network. It must return HTTP 200 without a redirect. For HTTPS, the certificate must match the URL hostname and the server must supply a chain trusted by the firmware's bundled public certificate authorities. Self-signed certificates and private certificate authorities are not trusted by the production build. The response must satisfy the [artwork format and resource limits](#now-playing-artwork). Progressive JPEG can fail the decode-memory or work limits even when its encoded body is small; re-encode or resize the image if necessary.
 
 ## Privacy and limitations
 
