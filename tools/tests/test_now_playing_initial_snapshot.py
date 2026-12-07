@@ -1,8 +1,8 @@
 """Offline adapter reproduction: real extracted methods and content policy.
 
 The fake API models initial/reconnect replay, sparse live state events, and
-one-shot responses through the registered callbacks. Artwork, timing parsing,
-workers, persistence, and networking are stubbed.
+one-shot responses through the registered callbacks. Time is fixture-controlled;
+artwork, workers, persistence, and networking are stubbed.
 """
 import pathlib
 import re
@@ -23,8 +23,8 @@ def unique(pattern, text):
     return matches[0]
 
 
-def method(text, name):
-    match = unique(r'^[^\n]*HomeAssistantMediaSource::' + name + r'\s*\(', text)
+def function(text, name):
+    match = unique(r'^\w[^\n]*\b' + re.escape(name) + r'\s*\(', text)
     start = match.start()
     brace = text.find('{', match.end())
     if brace < 0:
@@ -43,7 +43,9 @@ def method(text, name):
 PREAMBLE = r'''
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -58,6 +60,15 @@ PREAMBLE = r'''
 using namespace pixoo::now_playing;
 static uint32_t now_ms = 0;
 static uint32_t millis() { return now_ms; }
+struct ESPTime {
+  int64_t timestamp;
+  bool valid;
+  bool is_valid() const { return valid; }
+};
+struct FakeClock {
+  ESPTime now;
+  ESPTime utcnow() const { return now; }
+};
 using StringRef = std::string;
 #define ESP_LOGW(...) ((void) 0)
 namespace api {
@@ -164,6 +175,7 @@ struct HomeAssistantMediaSource {
 
 HARNESS = r'''
   FakeAPI *api_server_ = nullptr;
+  FakeClock *clock_ = nullptr;
   struct { char entity_id[64] = "media_player.synthetic"; } record_;
   FetchPolicy artwork_fetch_policy_;
   void RegisterSubscriptions_(); void OnApiClientConnected(const std::string &);
@@ -180,16 +192,15 @@ HARNESS = r'''
   void MarkUnsettled_();
   void OnSubscriptionRoot_(StringRef); void OnRoot_(StringRef);
   void OnRootState_(PlaybackState, uint32_t);
-  void OnContentId_(StringRef v) { policy_.OnContentId(v.c_str(), v.size(), millis()); }
-  void OnTitle_(StringRef); void OnArtist_(StringRef);
-  void OnDuration_(StringRef v) { policy_.OnDuration(!v.empty(), v.empty() ? 0 : std::stod(v), millis()); }
-  void OnPosition_(StringRef v) { policy_.OnPosition(!v.empty(), v.empty() ? 0 : std::stod(v), millis()); }
-  void OnPositionUpdatedAt_(StringRef) {}
+  void OnContentId_(StringRef); bool ObserveContentId_(const char *, size_t);
+  void OnTitle_(StringRef); void OnArtist_(StringRef); void OnDuration_(StringRef);
+  void OnPosition_(StringRef); void OnPositionUpdatedAt_(StringRef);
+  void StagePosition_(double, uint32_t); void ClearPositionTracking_();
   // URL resolution and image work are outside this fixture's boundary.
   void OnEntityPicture_(StringRef v) {
     policy_.OnArtworkIdentity(!v.empty(), v.empty() ? 0 : picture_id(v), millis());
   }
-  void ClearPositionTracking_() {} void ClearDesiredArtwork_() {}
+  void ClearDesiredArtwork_() {}
   void ObserveArtworkCompletion_(uint32_t) {} void ScheduleArtwork_(uint32_t) {}
   void Publish_(const NowPlayingData &);
   void RequestMissingTrackFields_(const NowPlayingData &);
@@ -383,6 +394,36 @@ static void live_track_progress() {
   assert(!progress().visible && outbound.size() == api.answered);
   assert(api.requests.size() == 10);
   assert(api.logs.outbound.empty() && api.unauthenticated.outbound.empty() && api.removed.outbound.empty());
+}
+static void timestamped_progress(bool timestamp_first, bool clock_valid) {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  FakeClock clock{{1704067210, clock_valid}};  // 2024-01-01 00:00:10 UTC
+  s.clock_ = &clock;
+  api.attributes.erase("media_position");
+  api.attributes.erase("media_position_updated_at");
+  api.sweep();
+  const auto update = [&](const char *key, const char *value) { api.attributes[key] = value; api.live(); };
+  const auto settle = [&] { now_ms += kInitialSnapshotQuietMs; s.loop(); };
+  const auto progress = [&] { return EstimateProgress(s.ReadSnapshot().data, now_ms); };
+  const auto expect = [&](uint32_t at_receipt) {
+    const auto p = progress();
+    assert(p.visible && p.position_ms == at_receipt + kInitialSnapshotQuietMs);
+  };
+  const char *stamp = "2024-01-01T00:00:02.250+00:00";
+  if (timestamp_first) {
+    update("media_position_updated_at", stamp); settle(); assert(!progress().visible);
+    update("media_position", "5.5");
+  } else {
+    update("media_position", "5.5"); settle(); expect(5500);
+    update("media_position_updated_at", stamp);
+  }
+  settle(); expect(clock_valid ? 13250 : 5500);  // 5.5 s reported 7.75 s ago
+
+  // B's raw position arrives before its ID. Keep the receipt time, not A's timestamp.
+  update("media_position", "1.5");
+  now_ms += 25;
+  api.attributes["media_duration"] = "180";
+  update("media_content_id", "track-b"); settle(); expect(1500 + 25);
 }
 static void fallback_track_progress() {
   FakeAPI api; HomeAssistantMediaSource s; available(api);
@@ -706,6 +747,9 @@ int main(int argc, char **argv) {
   else if (name == "missing_artwork_reply") shared_artwork_url(true, true);
   else if (name == "picture_before_track") picture_reply_before_next_track();
   else if (name == "live_track_progress") live_track_progress();
+  else if (name == "position_first") timestamped_progress(false, true);
+  else if (name == "timestamp_first") timestamped_progress(true, true);
+  else if (name == "unsynchronized_clock") timestamped_progress(false, false);
   else if (name == "fallback_track_progress") fallback_track_progress();
   else if (name == "live_removals") live_removals();
   else if (name == "absent") absent_then_reconnect();
@@ -747,7 +791,9 @@ class InitialSnapshotTest(unittest.TestCase):
                  'initial_root_received_ms_', 'initial_last_update_ms_',
                  'connected_since_ms_', 'config_revision_', 'position_context_allowed_',
                  'raw_position_pending_content_id_', 'content_id_observed_', 'has_explicit_content_id_',
-                 'last_content_id_size_', 'last_content_id_']
+                 'last_content_id_size_', 'last_content_id_', 'has_last_position_',
+                 'last_position_seconds_', 'last_position_received_ms_',
+                 'has_position_timestamp_', 'position_timestamp_ms_utc_']
         fields = []
         for name in names:
             fields.append(unique(r'^  [^;\n]*\b' + name + r'\b[^;]*;', header).group())
@@ -755,15 +801,20 @@ class InitialSnapshotTest(unittest.TestCase):
                    'CompleteInitialSnapshot_',
                    'MarkInitialField_', 'SetTransportConnected_', 'ResetState_', 'loop',
                    'OnSubscriptionRoot_', 'OnRoot_', 'OnRootState_', 'SnapshotSettled', 'UpdateSettled_',
-                   'OnTitle_', 'OnArtist_', 'MarkUnsettled_', 'Publish_',
+                   'OnContentId_', 'ObserveContentId_', 'OnTitle_', 'OnArtist_', 'OnDuration_',
+                   'OnPosition_', 'OnPositionUpdatedAt_', 'ClearPositionTracking_', 'StagePosition_',
+                   'MarkUnsettled_', 'Publish_',
                    'IsHomeAssistantClient_', 'FindHomeAssistantClient_', 'RequestMissingTrackFields_']
-        constants = '\n'.join(unique(r'^constexpr uint32_t ' + name + r'\s*=\s*[^;]+;', cpp).group()
+        constants = '\n'.join(unique(r'^constexpr \w+ ' + name + r'\s*=\s*[^;]+;', cpp).group()
                               for name in ('kInitialConnectedGraceMs', 'kInitialSnapshotQuietMs',
-                                           'kInitialSnapshotMaxDelayMs'))
+                                           'kInitialSnapshotMaxDelayMs', 'kTimestampFutureToleranceSeconds',
+                                           'kTimestampOldLimitSeconds'))
         source = PREAMBLE.replace('struct HomeAssistantMediaSource {',
                                   constants + '\nstruct HomeAssistantMediaSource {')
         source += enum + '\n' + '\n'.join(fields) + HARNESS
-        source += '\n'.join(method(cpp, name) for name in methods) + TESTS
+        parsers = ['ParseFiniteDecimal', 'IsLeapYear', 'ParseDigits', 'DaysFromCivil', 'ParseHaUtcTimestampMs']
+        source += '\n'.join(function(cpp, name) for name in parsers)
+        source += '\n' + '\n'.join(function(cpp, 'HomeAssistantMediaSource::' + name) for name in methods) + TESTS
         cls.tmp = tempfile.TemporaryDirectory(prefix='pixoo-snapshot-')
         cls.addClassCleanup(cls.tmp.cleanup)
         fixture = pathlib.Path(cls.tmp.name) / 'fixture.cpp'
@@ -786,6 +837,9 @@ class InitialSnapshotTest(unittest.TestCase):
     def test_missing_artwork_reply(self): self.scenario('missing_artwork_reply')
     def test_picture_reply_before_next_track(self): self.scenario('picture_before_track')
     def test_live_track_progress_refresh(self): self.scenario('live_track_progress')
+    def test_position_before_timestamp(self): self.scenario('position_first')
+    def test_timestamp_before_position(self): self.scenario('timestamp_first')
+    def test_position_with_unsynchronized_clock(self): self.scenario('unsynchronized_clock')
     def test_progress_refresh_preserves_fallback_track(self): self.scenario('fallback_track_progress')
     def test_live_removals_and_replay(self): self.scenario('live_removals')
     def test_pending_invalidates_immediately(self): self.scenario('pending')

@@ -559,8 +559,10 @@ void HomeAssistantMediaSource::CompleteInitialSnapshot_() {
   if ((this->initial_fields_seen_ & kEntityPicture) == 0)
     this->ClearDesiredArtwork_();
   pixoo::now_playing::NowPlayingData data;
-  if (this->policy_.ForcePublish(millis(), &data))
+  if (this->policy_.ForcePublish(millis(), &data)) {
+    this->raw_position_pending_content_id_ = false;
     this->Publish_(data);
+  }
   this->initial_snapshot_complete_ = true;
   this->initial_snapshot_started_ = false;
   this->UpdateSettled_();
