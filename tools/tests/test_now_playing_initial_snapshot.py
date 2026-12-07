@@ -496,15 +496,16 @@ static void absent_then_reconnect() {
   assert(s.published.title.size == 0 && s.published.artist.size == 0);
   unknown_artwork(s);
 }
+struct ReadyCover : NowPlayingPresentationArtwork {
+  ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { return {}; }
+  bool CopyArtwork(int8_t, uint64_t, uint32_t, ArtworkAverage &) override { return true; }
+  bool EqualArtwork(int8_t, int8_t) const override { return false; }
+};
 static void disconnect_with_other_subscriber() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
   api.observer_connected = true;
   api.sweep(); ready_art(s);
-  struct Art : NowPlayingPresentationArtwork {
-    ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { return {}; }
-    bool CopyArtwork(int8_t, uint64_t, uint32_t, ArtworkAverage &) override { return true; }
-    bool EqualArtwork(int8_t, int8_t) const override { return false; }
-  } art;
+  ReadyCover art;
   NowPlayingPresentation view;
   assert(view.PrepareInitial(s.ReadSnapshot().data, now_ms, art));
   api.attributes["media_content_id"] = "second";
@@ -524,6 +525,35 @@ static void disconnect_with_other_subscriber() {
   assert(before.visible && after.visible && after.position_ms == before.position_ms);
   assert(view.Displayed().source_state == NowPlayingSourceState::kStale);
   assert(std::string(view.Displayed().title.bytes) == "Title" && !s.SnapshotSettled());
+}
+static void same_track_reconnect_position(bool paused) {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  FakeClock clock{{1704067210, true}};  // 2024-01-01 00:00:10 UTC
+  s.clock_ = &clock;
+  api.observer_connected = true;
+  api.attributes["media_position"] = "45.0";
+  api.attributes["media_position_updated_at"] = "2024-01-01 00:00:10+00:00";
+  api.sweep(); s.artwork_ready();
+  ReadyCover art;
+  NowPlayingPresentation view;
+  assert(view.PrepareInitial(s.ReadSnapshot().data, now_ms, art));
+  const auto displayed_ms = [&] {
+    const auto p = EstimateProgress(view.Displayed(), now_ms);
+    assert(p.visible);
+    return p.position_ms;
+  };
+  const auto render = [&] { s.loop(); view.Update(s.ReadSnapshot().data, now_ms, art); };
+  api.ha_connected = false; render();
+  now_ms += 20000; clock.now.timestamp += 20; render();
+  assert(view.Displayed().source_state == NowPlayingSourceState::kStale && displayed_ms() == 45000);
+  if (paused) {
+    api.root_state = "paused";  // Playback stopped five seconds into the outage.
+    api.attributes["media_position"] = "50.0";
+    api.attributes["media_position_updated_at"] = "2024-01-01 00:00:15+00:00";
+  }
+  api.ha_connected = true; s.OnApiClientConnected(api.ha.name); api.sweep(); render();
+  assert(view.Displayed().source_state == NowPlayingSourceState::kReady);
+  assert(displayed_ms() == (paused ? 50000 : 65000));
 }
 static void reconnect_with_other_subscriber() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
@@ -771,6 +801,8 @@ int main(int argc, char **argv) {
   else if (name == "delayed_end") delayed_end();
   else if (name == "delayed_end_newer_track") delayed_end_does_not_touch_newer_track();
   else if (name == "disconnect_with_observer") disconnect_with_other_subscriber();
+  else if (name == "reconnect_playing") same_track_reconnect_position(false);
+  else if (name == "reconnect_paused") same_track_reconnect_position(true);
   else if (name == "other_subscriber") reconnect_with_other_subscriber();
   else if (name == "attributes_first") attributes_before_root();
   else assert(false);
@@ -807,8 +839,7 @@ class InitialSnapshotTest(unittest.TestCase):
                    'IsHomeAssistantClient_', 'FindHomeAssistantClient_', 'RequestMissingTrackFields_']
         constants = '\n'.join(unique(r'^constexpr \w+ ' + name + r'\s*=\s*[^;]+;', cpp).group()
                               for name in ('kInitialConnectedGraceMs', 'kInitialSnapshotQuietMs',
-                                           'kInitialSnapshotMaxDelayMs', 'kTimestampFutureToleranceSeconds',
-                                           'kTimestampOldLimitSeconds'))
+                                           'kInitialSnapshotMaxDelayMs', 'kTimestampOldLimitSeconds'))
         source = PREAMBLE.replace('struct HomeAssistantMediaSource {',
                                   constants + '\nstruct HomeAssistantMediaSource {')
         source += enum + '\n' + '\n'.join(fields) + HARNESS
@@ -861,6 +892,8 @@ class InitialSnapshotTest(unittest.TestCase):
     def test_delayed_end_at_or_after_deadline(self): self.scenario('delayed_end')
     def test_delayed_end_with_newer_track(self): self.scenario('delayed_end_newer_track')
     def test_disconnect_with_other_subscriber(self): self.scenario('disconnect_with_observer')
+    def test_reconnect_catches_up_playing_track(self): self.scenario('reconnect_playing')
+    def test_reconnect_does_not_advance_paused_track(self): self.scenario('reconnect_paused')
     def test_reconnect_with_other_subscriber(self): self.scenario('other_subscriber')
     def test_attributes_before_root(self): self.scenario('attributes_first')
 

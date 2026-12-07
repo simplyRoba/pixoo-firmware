@@ -2803,10 +2803,10 @@ static void test_now_playing_policy_replays_position_and_state_in_order() {
     np::PlaybackState state;
     uint32_t expected_position_ms;
   } cases[] = {
-      {np::PlaybackState::kPlaying, true, np::PlaybackState::kPaused, 5100},
+      {np::PlaybackState::kPlaying, true, np::PlaybackState::kPaused, 7100},
       {np::PlaybackState::kPlaying, false, np::PlaybackState::kPaused, 5000},
       {np::PlaybackState::kPaused, true, np::PlaybackState::kPlaying, 5120},
-      {np::PlaybackState::kPaused, false, np::PlaybackState::kPlaying, 5120},
+      {np::PlaybackState::kPaused, false, np::PlaybackState::kPlaying, 7120},
   };
   for (const OrderedEvents &events : cases) {
     np::NowPlayingMetadataPolicy policy;
@@ -2817,11 +2817,11 @@ static void test_now_playing_policy_replays_position_and_state_in_order() {
     policy.OnPlaybackState(events.initial, 0);
     TEST_ASSERT_TRUE(policy.ForcePublish(0, &out));
     if (events.position_first) {
-      policy.OnPosition(true, 5, 100);
+      policy.OnPosition(true, 5, 100, 2000);
       policy.OnPlaybackState(events.state, 200);
     } else {
       policy.OnPlaybackState(events.state, 100);
-      policy.OnPosition(true, 5, 200);
+      policy.OnPosition(true, 5, 200, 2000);
     }
     TEST_ASSERT_TRUE(policy.ForcePublish(320, &out));
     TEST_ASSERT_EQUAL_UINT32(events.expected_position_ms, out.position_ms);

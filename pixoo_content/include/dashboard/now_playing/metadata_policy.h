@@ -33,7 +33,7 @@ class NowPlayingMetadataPolicy {
   bool OnTitle(const char *value, size_t size, uint32_t now_ms);
   bool OnArtist(const char *value, size_t size, uint32_t now_ms);
   bool OnDuration(bool present, double seconds, uint32_t now_ms);
-  bool OnPosition(bool present, double seconds, uint32_t now_ms);
+  bool OnPosition(bool present, double seconds, uint32_t now_ms, uint32_t sample_age_ms = 0);
   bool OnArtworkIdentity(bool present, uint64_t identity, uint32_t now_ms);
 
   bool PublishIfDue(uint32_t now_ms, NowPlayingData *published = nullptr);
@@ -86,6 +86,7 @@ class NowPlayingMetadataPolicy {
   TextField artist_{};
   MillisField duration_{};
   MillisField position_{};
+  uint32_t position_age_ms_{0};
   ArtworkField artwork_{};
   bool track_field_after_picture_{false};
   // The last confirmed reference can still own a decoded slot while the next

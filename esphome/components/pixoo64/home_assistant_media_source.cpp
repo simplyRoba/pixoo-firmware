@@ -29,7 +29,6 @@ constexpr uint32_t kInitialConnectedGraceMs = 5000;
 constexpr uint32_t kInitialSnapshotQuietMs =
     pixoo::now_playing::NowPlayingMetadataPolicy::kQuietWindowMs;
 constexpr uint32_t kInitialSnapshotMaxDelayMs = 5000;
-constexpr int64_t kTimestampFutureToleranceSeconds = 5;
 constexpr int64_t kTimestampOldLimitSeconds = 7 * 24 * 60 * 60;
 constexpr uint64_t kArtworkIdentityDomain = 0x415254574f524b55ull; // ARTWORKU
 constexpr size_t kArtworkReadChunkBytes = 512;
@@ -142,7 +141,7 @@ bool ParseHaUtcTimestampMs(StringRef value, int64_t *epoch_ms) {
   int year, month, day, hour, minute, second;
   if (!ParseDigits(buffer, 0, 4, &year) || buffer[4] != '-' ||
       !ParseDigits(buffer, 5, 2, &month) || buffer[7] != '-' ||
-      !ParseDigits(buffer, 8, 2, &day) || buffer[10] != 'T' ||
+      !ParseDigits(buffer, 8, 2, &day) || (buffer[10] != 'T' && buffer[10] != ' ') ||
       !ParseDigits(buffer, 11, 2, &hour) || buffer[13] != ':' ||
       !ParseDigits(buffer, 14, 2, &minute) || buffer[16] != ':' ||
       !ParseDigits(buffer, 17, 2, &second))
@@ -1265,19 +1264,17 @@ bool HomeAssistantMediaSource::ObserveContentId_(const char *value,
 
 void HomeAssistantMediaSource::StagePosition_(double seconds,
                                               uint32_t receipt_ms) {
-  double adjusted = seconds;
+  uint32_t sample_age_ms = 0;
   if (this->has_position_timestamp_ && this->clock_ != nullptr) {
     const ESPTime now = this->clock_->utcnow();
     if (now.is_valid()) {
       const int64_t elapsed_ms = static_cast<int64_t>(now.timestamp) * 1000 -
                                  this->position_timestamp_ms_utc_;
-      if (elapsed_ms >= -kTimestampFutureToleranceSeconds * 1000 &&
-          elapsed_ms <= kTimestampOldLimitSeconds * 1000)
-        adjusted +=
-            elapsed_ms > 0 ? static_cast<double>(elapsed_ms) / 1000.0 : 0.0;
+      if (elapsed_ms > 0 && elapsed_ms <= kTimestampOldLimitSeconds * 1000)
+        sample_age_ms = static_cast<uint32_t>(elapsed_ms);
     }
   }
-  this->policy_.OnPosition(true, adjusted, receipt_ms);
+  this->policy_.OnPosition(true, seconds, receipt_ms, sample_age_ms);
 }
 
 void HomeAssistantMediaSource::OnPosition_(StringRef value) {

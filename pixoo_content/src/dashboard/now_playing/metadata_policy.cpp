@@ -1,5 +1,6 @@
 #include "metadata_policy.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "now_playing_text.h"
@@ -158,11 +159,12 @@ bool NowPlayingMetadataPolicy::OnDuration(bool present, double seconds, uint32_t
   duration_.seen = true; duration_.update_ms = now_ms; duration_.burst = burst_; return false;
 }
 
-bool NowPlayingMetadataPolicy::OnPosition(bool present, double seconds, uint32_t now_ms) {
+bool NowPlayingMetadataPolicy::OnPosition(bool present, double seconds, uint32_t now_ms, uint32_t sample_age_ms) {
   uint32_t value = 0;
   if (present && !SecondsToMilliseconds(seconds, &value)) return false;
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
   Stage_(now_ms); position_.value = value; position_.present = present;
+  position_age_ms_ = sample_age_ms;
   position_.seen = true; position_.update_ms = now_ms; position_.burst = burst_; return false;
 }
 
@@ -274,6 +276,9 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
     advance_to(position_.update_ms);
     timeline_has_position = position_.present;
     timeline_position = position_.present ? position_.value : 0;
+    const auto sample_playback = fresh_root ? staged_playback_ : timeline_playback;
+    if (position_.present && sample_playback == PlaybackState::kPlaying)
+      timeline_position += std::min(position_age_ms_, UINT32_MAX - timeline_position);
   };
   const auto apply_playback = [&]() {
     advance_to(playback_update_ms_);
