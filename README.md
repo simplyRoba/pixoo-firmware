@@ -24,7 +24,7 @@ It uses ESPHome for networking, provisioning, OTA, and the native API while reta
 
 ## Features
 
-- Wi-Fi captive-portal provisioning, ESPHome native API encryption, and password-protected OTA updates
+- Wi-Fi captive-portal provisioning, ESPHome native API encryption, and [encrypted OTA updates](docs/manual.md#ota-update)
 - Home Assistant controls for panel power/brightness, solar brightness scheduling, timezone, weather location and refresh interval, dashboard selection, and sounds
 - Home Assistant `media_player.*` now-playing dashboard with cover artwork and playback progress
 - Weather, microphone equalizer, and clock dashboards, plus a stopwatch and timer

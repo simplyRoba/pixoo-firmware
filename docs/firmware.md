@@ -22,10 +22,10 @@ ESPHome YAML is the compile-time composition root. Its schemas validate the conf
 - when microphone capture is required; and
 - when a rendered frame is presented to the panel.
 
-`FirmwareApp` has no ESPHome, ESP-IDF, FreeRTOS, HTTP, or GPIO types in its public interface. `FirmwareAppComponent` converts entity callbacks and API actions into commands for `RenderWorker`. ESPHome's main loop runs on core 0; the worker owns `FirmwareApp` on core 1 and services it at a 5 ms interval.
+`FirmwareApp` has no ESPHome, ESP-IDF, FreeRTOS, HTTP, or GPIO types in its public interface. `FirmwareAppComponent` converts application-policy inputs into commands for `RenderWorker`. ESPHome's main loop runs on core 0; the worker owns `FirmwareApp` on core 1 and services it at a 5 ms interval.
 
 ```text
-ESPHome entities, API actions, OTA callbacks, GPIO button callbacks
+Application-policy inputs from entities, API actions, and GPIO buttons
         │
         ▼
 FirmwareAppComponent (core 0) ◄────┐
@@ -291,7 +291,7 @@ The GPIO is not an ESPHome output. Configured ESPHome LEDC outputs must specify 
 
 The board profile is the production source of pins, button polarity, transport rates, microphone stream values, and panel-ramp values. Python schemas validate those values and enforce cross-component invariants before injecting them into C++. Adapters repeat checks where a framework mismatch could otherwise drive an unsupported hardware configuration.
 
-API actions, entity callbacks, and OTA callbacks are inbound adapter events. They are submitted to the worker as typed `FirmwareApp` commands rather than implementing product policy in YAML. Deployment and operation are documented in the [manual](manual.md); development-time configuration is documented in [CONTRIBUTING.md](../CONTRIBUTING.md).
+Now Playing configuration actions call `HomeAssistantMediaSource` directly. OTA callbacks use `RenderWorker`’s pause/resume mechanism rather than its application command queue. Deployment and operation are documented in the [manual](manual.md); development-time configuration is documented in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## 8. Extension rules
 

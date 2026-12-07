@@ -92,7 +92,6 @@ The 24 `SM16380SC` sink the 192 RGB column currents in parallel; the 8 `SM5166PF
 
 - Panel-side SWD pads silk-labeled `GND1`, `3V3`, `SWC`, `SWD` for the ARM MCU.
 - `J2` is the panel-side FFC connector for the ribbon.
-- Panel trace routing splits by destination: ribbon pins 1–8 route left (to the ARM MCU and the two buttons); pins 9–14 route right (to the mic, buzzer, and power/ground).
 
 ## 4. Interconnect
 
@@ -162,7 +161,7 @@ The display is driven from the ESP32 over the SPI2/HSPI master.
 0xAA  <len LE16>  <cmd>  <payload[len]>  0xBB
 ```
 
-Header `0xAA`, 2-byte little-endian length, 1-byte command, payload, tail `0xBB`. Large frames may be split into the command frame plus one `0x21` continuation frame within the same CS window (padding toward the DMA chunk boundary).
+Header `0xAA`, 2-byte little-endian length, 1-byte command, payload, tail `0xBB`. In the captured transfers, the ESP32 sends the complete command and then a `0x21` padding frame without releasing chip select.
 
 **Command set:**
 
@@ -171,7 +170,7 @@ Header `0xAA`, 2-byte little-endian length, 1-byte command, payload, tail `0xBB`
 | `0x00` | Full-frame RGB push | `0x3000` = 12288 bytes = 64×64×3 |
 | `0x01` | Brightness | 1 byte (0–100) |
 | `0x10` | Init / mode select | 1 byte (`0x00`) |
-| `0x21` | Continuation / pad | remainder of a split frame |
+| `0x21` | Continuation / pad | padding to fill the remaining transfer space |
 | `0x22` | White balance | 3 bytes RGB |
 
 - Full RGB frame on the wire: `AA 00 30 00 <12288 bytes> BB` = 12293 bytes total.
