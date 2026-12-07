@@ -21,6 +21,7 @@
 #include "light_entity_sync.h"
 #include "light_state_publication_guard.h"
 #include "render_worker.h"
+#include "timer_start_requests.h"
 
 namespace esphome::pixoo64 {
 
@@ -113,7 +114,8 @@ class FirmwareAppComponent final : public PollingComponent,
   void BeginFirmwareUpdate();
   void EndFirmwareUpdate();
   void StopwatchStart();
-  bool TimerStart(int32_t duration_seconds);
+  void QueueTimerStart(int32_t duration_seconds, uint32_t call_id = 0);
+  TimerStartRequests &timer_start_requests() { return timer_start_requests_; }
   void TimingPause();
   void TimingResume();
   void TimingStop();
@@ -178,6 +180,7 @@ class FirmwareAppComponent final : public PollingComponent,
   sensor::Sensor *late_frames_sensor_{nullptr};
   sensor::Sensor *busy_drops_sensor_{nullptr};
   uint32_t frame_metrics_window_ms_{0};
+  TimerStartRequests timer_start_requests_;
   std::unique_ptr<RenderWorker> worker_;
   WorkerState worker_state_{};
   LightEntitySync light_sync_;
@@ -259,7 +262,7 @@ class TimerStartAction : public Action<Ts...> {
   explicit TimerStartAction(FirmwareAppComponent *parent) : parent_(parent) {}
   TEMPLATABLE_VALUE(int32_t, duration_seconds)
   void play(const Ts &...x) override {
-    this->parent_->TimerStart(this->duration_seconds_.value(x...));
+    this->parent_->QueueTimerStart(this->duration_seconds_.value(x...));
   }
  protected:
   FirmwareAppComponent *parent_;

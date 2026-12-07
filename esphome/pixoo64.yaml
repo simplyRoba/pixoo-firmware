@@ -200,16 +200,17 @@ api:
         duration_seconds: int
       supports_response: status
       then:
+        - lambda: id(pixoo_firmware).QueueTimerStart(duration_seconds, call_id);
         - if:
             condition:
-              lambda: return id(pixoo_firmware).TimerStart(duration_seconds);
+              lambda: return call_id != 0;
             then:
+              - wait_until:
+                  lambda: return !id(pixoo_firmware).timer_start_requests().Pending(call_id);
               - api.respond:
-                  success: true
-            else:
-              - api.respond:
-                  success: false
-                  error_message: Duration must be between 1 and 5999 seconds
+                  success: !lambda return id(pixoo_firmware).timer_start_requests().Started(call_id);
+                  error_message: !lambda return id(pixoo_firmware).timer_start_requests().Error(call_id);
+              - lambda: id(pixoo_firmware).timer_start_requests().Release(call_id);
     - action: timing_pause
       then:
         - pixoo64.timing_pause: pixoo_firmware

@@ -83,7 +83,7 @@ void FirmwareAppComponent::setup() {
           const float seconds = timer_duration_ != nullptr ? timer_duration_->state : 300.0f;
           if (std::isfinite(seconds) && seconds >= 1.0f && seconds <= 5999.0f &&
               std::floor(seconds) == seconds)
-            this->TimerStart(static_cast<int32_t>(seconds));
+            this->QueueTimerStart(static_cast<int32_t>(seconds));
           else
             ESP_LOGW(TAG, "Timer duration must be a whole number between 1 and 5999 seconds");
           break;
@@ -315,10 +315,9 @@ void FirmwareAppComponent::EndFirmwareUpdate() {
   if (ticket && worker_ && !stopping_) worker_->ResumeFirmwareUpdate(ticket);
 }
 
-bool FirmwareAppComponent::TimerStart(int32_t duration_seconds) {
-  if (duration_seconds < 1 || duration_seconds > 5999) return false;
-  WorkerCommand command; command.kind = WorkerCommandKind::kTimerStart;
-  command.integer = duration_seconds; return Submit_(std::move(command));
+void FirmwareAppComponent::QueueTimerStart(int32_t duration_seconds, uint32_t call_id) {
+  timer_start_requests_.Queue(duration_seconds, call_id,
+      [this](WorkerCommand &&command) { return Submit_(std::move(command)); });
 }
 
 void FirmwareAppComponent::PublishTiming_(uint32_t now_ms, bool force) {

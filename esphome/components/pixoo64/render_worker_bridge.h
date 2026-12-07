@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -28,6 +29,8 @@ struct PendingNotificationDeleter {
   }
 };
 
+enum class TimerStartResult : uint8_t { kPending, kStarted, kRejected, kInvalidDuration, kUnavailable };
+
 struct WorkerCommand {
   WorkerCommandKind kind{WorkerCommandKind::kDashboard};
   uint32_t timestamp_ms{0};
@@ -39,6 +42,8 @@ struct WorkerCommand {
   float value{0};
   float second_value{0};
   int32_t integer{0};
+  // Borrowed until the worker stores a terminal result, including on discard.
+  std::atomic<TimerStartResult> *timer_start_result{nullptr};
   bool enabled{false};
   bool brightness_intent{false};
 };
@@ -81,7 +86,8 @@ inline bool WorkerSequenceBefore(uint32_t sequence, uint32_t reference) {
   return static_cast<int32_t>(sequence - reference) < 0;
 }
 
-using WorkerCommandQueue = RenderWorkerQueue<WorkerCommand, 32>;
+inline constexpr size_t kWorkerCommandCapacity = 32;
+using WorkerCommandQueue = RenderWorkerQueue<WorkerCommand, kWorkerCommandCapacity>;
 using WorkerButtonQueue = RenderWorkerQueue<WorkerCommand, 16>;
 using WorkerOutputQueue = RenderWorkerQueue<WorkerOutput, 32>;
 

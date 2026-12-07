@@ -395,6 +395,17 @@ for field in ('options', 'legacy_options'):
             "pixoo_firmware->set_stopwatch_elapsed(", "pixoo_firmware->set_timer_remaining(",
         ):
             self.assertIn(statement, generated)
+        timer = generated.split('{"timer_start", "duration_seconds"}', 1)[1].split(' PROGMEM =', 1)[0]
+        for statement in (
+            "SUPPORTS_RESPONSE_STATUS, int32_t>",
+            "pixoo_firmware->QueueTimerStart(duration_seconds, call_id)",
+            "return !pixoo_firmware->timer_start_requests().Pending(call_id)",
+            "return pixoo_firmware->timer_start_requests().Started(call_id)",
+            "return pixoo_firmware->timer_start_requests().Error(call_id)",
+            "pixoo_firmware->timer_start_requests().Release(call_id)",
+        ):
+            self.assertIn(statement, timer)
+        self.assertRegex(timer, r"add_then_action\(waituntilaction_\w+\);\s*\w+->add_then_action\(api_apirespondaction_\w+\);\s*\w+->add_then_action\(lambdaaction_\w+\)")
         self.assertEqual(generated.count("pixoo_firmware->set_timing_button("), 7)
         visible = re.search(r"pixoo_firmware->set_timing_visible\((\w+)\);", generated)
         self.assertIsNotNone(visible)

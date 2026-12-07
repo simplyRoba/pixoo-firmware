@@ -272,7 +272,10 @@ void RenderWorker::Run_() {
     }
   }
   WorkerCommand discarded;
-  while (queue_storage_ && PopNext_(discarded)) discarded = WorkerCommand{};
+  while (queue_storage_ && PopNext_(discarded)) {
+    if (discarded.timer_start_result) discarded.timer_start_result->store(TimerStartResult::kUnavailable);
+    discarded = WorkerCommand{};
+  }
   if (app_) {
     renderer_.HideBaseContent(millis());
     renderer_.ReleaseOverlayResources();
@@ -294,9 +297,9 @@ void RenderWorker::Run_() {
 void RenderWorker::Apply_(WorkerCommand &c) {
   applied_sequence_ = c.sequence;
   const uint32_t t = millis();
-  // Preserve reboot and the long-press factory reset even when panel commands
-  // no longer have an effect.
-  if (app_->CheckPanelFault(t) && c.kind != WorkerCommandKind::kReboot &&
+  // TimerStart checks the fault itself and returns the result to its caller.
+  // Reboot and the long-press factory reset remain available on a fault.
+  if (app_->CheckPanelFault(t) && c.kind != WorkerCommandKind::kTimerStart && c.kind != WorkerCommandKind::kReboot &&
       c.kind != WorkerCommandKind::kPowerPressed && c.kind != WorkerCommandKind::kPowerReleased) {
     PublishState_(millis());
     return;
@@ -317,7 +320,13 @@ void RenderWorker::Apply_(WorkerCommand &c) {
     case WorkerCommandKind::kReaction: if (!app_->React(c.reaction, t)) ESP_LOGW(TAG, "reaction rejected"); break;
     case WorkerCommandKind::kClearOverlays: app_->ClearOverlayQueue(t); break;
     case WorkerCommandKind::kStopwatchStart: app_->StopwatchStart(t); break;
-    case WorkerCommandKind::kTimerStart: if (!app_->TimerStart(c.integer, t)) ESP_LOGW(TAG, "timer rejected"); break;
+    case WorkerCommandKind::kTimerStart: {
+      const bool started = app_->TimerStart(c.integer, t);
+      if (c.timer_start_result)
+        c.timer_start_result->store(started ? TimerStartResult::kStarted : TimerStartResult::kRejected);
+      if (!started) ESP_LOGW(TAG, "timer rejected");
+      break;
+    }
     case WorkerCommandKind::kTimingPause: app_->TimingPause(t); break;
     case WorkerCommandKind::kTimingResume: app_->TimingResume(t); break;
     case WorkerCommandKind::kTimingStop: app_->TimingStop(t); break;
