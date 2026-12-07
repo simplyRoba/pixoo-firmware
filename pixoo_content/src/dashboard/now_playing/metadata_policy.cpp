@@ -15,7 +15,8 @@ void NowPlayingMetadataPolicy::Write_(NowPlayingData *published) const {
   if (published != nullptr) *published = data_;
 }
 
-void NowPlayingMetadataPolicy::Stage_(uint32_t now_ms) {
+void NowPlayingMetadataPolicy::Stage_(uint32_t now_ms, bool track_field) {
+  if (track_field && artwork_.seen) track_field_after_picture_ = true;
   if (!pending_) { pending_ = true; ++burst_; burst_started_ms_ = now_ms; }
   last_update_ms_ = now_ms;
 }
@@ -37,6 +38,7 @@ bool NowPlayingMetadataPolicy::Reset(bool configured, uint32_t config_revision,
   attributes_allowed_ = true;
   pending_ = false; has_last_good_ = false; current_has_explicit_id_ = false;
   current_content_id_size_ = 0; ClearStaging_();
+  artwork_resource_ = {};
   data_ = {};
   data_.config_revision = config_revision;
   data_.publication_revision = 1;
@@ -61,6 +63,7 @@ void NowPlayingMetadataPolicy::PublishOfflineOrStale_(uint32_t now_ms) {
   } else {
     const uint32_t config = data_.config_revision;
     data_ = {};
+    artwork_resource_ = {};
     data_.config_revision = config;
     data_.source_state = NowPlayingSourceState::kOffline;
   }
@@ -108,6 +111,7 @@ bool NowPlayingMetadataPolicy::OnPlaybackState(PlaybackState state, uint32_t now
     ClearStaging_(); current_has_explicit_id_ = false; current_content_id_size_ = 0;
     const uint32_t config = data_.config_revision;
     data_ = {};
+    artwork_resource_ = {};
     data_.config_revision = config; data_.source_state = NowPlayingSourceState::kReady;
     data_.playback_state = state; data_.publication_time_ms = now_ms;
     ++data_.publication_revision; has_last_good_ = false;
@@ -127,7 +131,7 @@ bool NowPlayingMetadataPolicy::OnContentId(const char *content_id, size_t size,
                                            uint32_t now_ms, NowPlayingData *) {
   if (size > kMaxContentIdBytes || (size != 0 && content_id == nullptr)) return false;
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
-  Stage_(now_ms); content_seen_ = true; content_burst_ = burst_;
+  Stage_(now_ms, true); content_seen_ = true; content_burst_ = burst_;
   staged_has_explicit_id_ = size != 0; staged_content_id_size_ = static_cast<uint16_t>(size);
   if (size != 0) std::memcpy(staged_content_id_, content_id, size);
   staged_content_id_[size] = '\0';
@@ -136,13 +140,13 @@ bool NowPlayingMetadataPolicy::OnContentId(const char *content_id, size_t size,
 
 bool NowPlayingMetadataPolicy::OnTitle(const char *value, size_t size, uint32_t now_ms) {
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
-  Stage_(now_ms); SanitizeNowPlayingText(value, size, &title_.value);
+  Stage_(now_ms, true); SanitizeNowPlayingText(value, size, &title_.value);
   title_.seen = true; title_.update_ms = now_ms; title_.burst = burst_; return false;
 }
 
 bool NowPlayingMetadataPolicy::OnArtist(const char *value, size_t size, uint32_t now_ms) {
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
-  Stage_(now_ms); SanitizeNowPlayingText(value, size, &artist_.value);
+  Stage_(now_ms, true); SanitizeNowPlayingText(value, size, &artist_.value);
   artist_.seen = true; artist_.update_ms = now_ms; artist_.burst = burst_; return false;
 }
 
@@ -150,7 +154,7 @@ bool NowPlayingMetadataPolicy::OnDuration(bool present, double seconds, uint32_t
   uint32_t value = 0;
   if (present && !SecondsToMilliseconds(seconds, &value)) return false;
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
-  Stage_(now_ms); duration_.value = value; duration_.present = present;
+  Stage_(now_ms, true); duration_.value = value; duration_.present = present;
   duration_.seen = true; duration_.update_ms = now_ms; duration_.burst = burst_; return false;
 }
 
@@ -164,7 +168,8 @@ bool NowPlayingMetadataPolicy::OnPosition(bool present, double seconds, uint32_t
 
 bool NowPlayingMetadataPolicy::OnArtworkIdentity(bool present, uint64_t identity, uint32_t now_ms) {
   if (!configured_ || !connected_ || !attributes_allowed_) return false;
-  Stage_(now_ms); artwork_.value = present ? identity : 0; artwork_.present = present;
+  Stage_(now_ms); track_field_after_picture_ = false;
+  artwork_.value = present ? identity : 0; artwork_.present = present;
   artwork_.seen = true; artwork_.update_ms = now_ms; artwork_.burst = burst_; return false;
 }
 
@@ -211,15 +216,22 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
       : artwork_in_burst ? artwork_.value : data_.artwork_identity;
   const bool effective_explicit =
       id_seen ? staged_has_explicit_id_ : current_has_explicit_id_;
-  // Filling a missing duration does not by itself identify a different track.
+  // Filling an unknown field does not by itself identify a different track.
   const bool compare_duration = data_.has_duration && effective_duration;
+  const bool compare_art = data_.artwork_known && effective_art;
   const bool new_generation = changed_explicit || (!effective_explicit &&
       FallbackMediaIdentity(effective_title, effective_artist, compare_duration,
                             compare_duration ? effective_duration_ms : 0,
-                            effective_art, effective_art_id) != data_.media_identity);
-  if (new_generation || fresh_root || artwork_in_burst) {
-    next.artwork_known = artwork_in_burst;
-    next.has_artwork_identity = artwork_in_burst && artwork_.present;
+                            compare_art, compare_art ? effective_art_id : 0) != data_.media_identity);
+  // A picture reply for the current unconfirmed track can precede the next
+  // track's metadata in the same burst. Ask again for that track, not this one.
+  const bool superseded_picture = new_generation && track_field_after_picture_ &&
+      data_.source_state == NowPlayingSourceState::kReady && IsActivePlaybackState(data_.playback_state) &&
+      !data_.artwork_known;
+  const bool confirmed_picture = artwork_in_burst && !superseded_picture;
+  if (new_generation || fresh_root || confirmed_picture) {
+    next.artwork_known = confirmed_picture;
+    next.has_artwork_identity = confirmed_picture && artwork_.present;
     next.artwork_identity = next.has_artwork_identity ? artwork_.value : 0;
   }
 
@@ -299,16 +311,15 @@ bool NowPlayingMetadataPolicy::Publish_(uint32_t now_ms, NowPlayingData *publish
       : FallbackMediaIdentity(next.title, next.artist, next.has_duration,
                               next.duration_ms, next.has_artwork_identity,
                               next.artwork_identity);
-  const bool art_changed =
-      next.has_artwork_identity != data_.has_artwork_identity ||
-      (next.has_artwork_identity &&
-       next.artwork_identity != data_.artwork_identity);
-  if (art_changed) {
+  if (confirmed_picture &&
+      (artwork_.present != (artwork_resource_.availability != ArtworkAvailability::kNone) ||
+       artwork_.value != artwork_resource_.identity)) {
     ++next.artwork_revision;
-    next.artwork_availability = next.has_artwork_identity
-                                    ? ArtworkAvailability::kPending
-                                    : ArtworkAvailability::kNone;
+    artwork_resource_ = {artwork_.value, artwork_.present ? ArtworkAvailability::kPending
+                                                         : ArtworkAvailability::kNone};
   }
+  next.artwork_availability = next.has_artwork_identity ? artwork_resource_.availability
+                                                        : ArtworkAvailability::kNone;
   next.publication_time_ms = now_ms;
   ++next.publication_revision;
   data_ = next;
@@ -345,7 +356,7 @@ bool NowPlayingMetadataPolicy::BeginArtworkRetry(
       data_.artwork_availability != ArtworkAvailability::kFailed)
     return false;
   this->ReanchorProgress_(now_ms);
-  data_.artwork_availability = ArtworkAvailability::kPending;
+  artwork_resource_.availability = data_.artwork_availability = ArtworkAvailability::kPending;
   ++data_.publication_revision;
   if (IsActivePlaybackState(data_.playback_state) &&
       data_.source_state == NowPlayingSourceState::kReady) {
@@ -359,11 +370,16 @@ bool NowPlayingMetadataPolicy::BeginArtworkRetry(
 bool NowPlayingMetadataPolicy::CompleteArtwork(uint64_t identity, uint32_t revision,
                                                bool succeeded, uint32_t now_ms,
                                                NowPlayingData *published) {
-  if (!data_.has_artwork_identity || data_.artwork_identity != identity ||
-      data_.artwork_revision != revision || data_.artwork_availability != ArtworkAvailability::kPending)
+  if (artwork_resource_.identity != identity || data_.artwork_revision != revision ||
+      artwork_resource_.availability != ArtworkAvailability::kPending)
     return false;
+  artwork_resource_.availability = succeeded ? ArtworkAvailability::kReady : ArtworkAvailability::kFailed;
+  if (!data_.has_artwork_identity) {
+    Write_(published);
+    return true;
+  }
   this->ReanchorProgress_(now_ms);
-  data_.artwork_availability = succeeded ? ArtworkAvailability::kReady : ArtworkAvailability::kFailed;
+  data_.artwork_availability = artwork_resource_.availability;
   ++data_.publication_revision;
   if (IsActivePlaybackState(data_.playback_state) && data_.source_state == NowPlayingSourceState::kReady) { last_good_ = data_; has_last_good_ = true; }
   Write_(published); return true;

@@ -2494,6 +2494,38 @@ static void test_now_playing_policy_distinguishes_unknown_and_absent_artwork() {
                     static_cast<int>(out.artwork_availability));
 }
 
+static void test_now_playing_artwork_completion_does_not_confirm_next_track() {
+  for (const bool success : {false, true}) {
+    np::NowPlayingMetadataPolicy policy;
+    np::NowPlayingData out{};
+    policy.Reset(true, 1, true, 0);
+    policy.OnArtworkIdentity(true, 11, 1);
+    out = publish_track(&policy, "a", "First", 1);
+    const uint32_t revision = out.artwork_revision;
+    out = publish_track(&policy, "b", "Second", 20);
+    policy.OnPlaybackState(np::PlaybackState::kPaused, 27);
+    TEST_ASSERT_TRUE(policy.CompleteArtwork(11, revision, success, 30, &out));
+    TEST_ASSERT_TRUE(policy.ForcePublish(31, &out));
+    TEST_ASSERT_EQUAL_UINT32(2003, out.position_ms);
+    TEST_ASSERT_FALSE(out.artwork_known);
+    TEST_ASSERT_FALSE(out.has_artwork_identity);
+    TEST_ASSERT_TRUE(out.artwork_availability == np::ArtworkAvailability::kNone);
+
+    policy.OnArtworkIdentity(true, 11, 40);
+    TEST_ASSERT_TRUE(policy.ForcePublish(40, &out));
+    TEST_ASSERT_TRUE(out.artwork_known && out.has_artwork_identity);
+    TEST_ASSERT_EQUAL_UINT32(revision, out.artwork_revision);
+    TEST_ASSERT_TRUE(out.artwork_availability == (success ? np::ArtworkAvailability::kReady
+                                                         : np::ArtworkAvailability::kFailed));
+
+    policy.OnArtworkIdentity(true, 22, 50);
+    TEST_ASSERT_TRUE(policy.ForcePublish(50, &out));
+    TEST_ASSERT_NOT_EQUAL(revision, out.artwork_revision);
+    TEST_ASSERT_TRUE(out.artwork_availability == np::ArtworkAvailability::kPending);
+    TEST_ASSERT_FALSE(policy.CompleteArtwork(11, revision, success, 60));
+  }
+}
+
 static void test_now_playing_policy_retains_unchanged_text_across_tracks() {
   np::NowPlayingMetadataPolicy policy;
   np::NowPlayingData out{};
@@ -3297,6 +3329,7 @@ int main(int, char**) {
   RUN_TEST(test_now_playing_progress_interpolation_and_wrap);
   RUN_TEST(test_now_playing_policy_generations_and_deadlines);
   RUN_TEST(test_now_playing_policy_distinguishes_unknown_and_absent_artwork);
+  RUN_TEST(test_now_playing_artwork_completion_does_not_confirm_next_track);
   RUN_TEST(test_now_playing_policy_retains_unchanged_text_across_tracks);
   RUN_TEST(test_now_playing_policy_anchors_callbacks_before_publication);
   RUN_TEST(test_now_playing_artwork_publications_preserve_progress);

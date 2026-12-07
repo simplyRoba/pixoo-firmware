@@ -189,7 +189,7 @@ HARNESS = r'''
   void ClearPositionTracking_() {} void ClearDesiredArtwork_() {}
   void ObserveArtworkCompletion_(uint32_t) {} void ScheduleArtwork_(uint32_t) {}
   void Publish_(const NowPlayingData &);
-  void RequestMissingProgress_(const NowPlayingData &);
+  void RequestMissingTrackFields_(const NowPlayingData &);
   static bool IsHomeAssistantClient_(std::string_view);
   static uint64_t picture_id(const std::string &url) {
     return HashNowPlayingBytes(42, url.data(), url.size());
@@ -243,22 +243,68 @@ static void normal() {
   d.artwork_availability = ArtworkAvailability::kFailed;
   assert(NowPlayingPresentation::ReadyToShow(d, true));
 }
-static void shared_artwork_url() {
-  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
-  api.sweep(); ready_art(s); gate(s,true);
-  assert(std::string(s.published.title.bytes) == "Title");
+static void shared_artwork_url(bool explicit_id = true, bool missing = false) {
+  FakeAPI api; HomeAssistantMediaSource s; available(api);
+  if (!explicit_id) api.attributes.erase("media_content_id");
+  init(s,api); api.sweep(); ready_art(s); gate(s,true);
+  struct Cover : NowPlayingPresentationArtwork {
+    NowPlayingData cached;
+    int copies = 0;
+    ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { assert(false); return {}; }
+    bool CopyArtwork(int8_t, uint64_t id, uint32_t rev, ArtworkAverage &) override {
+      ++copies;
+      return id == cached.artwork_identity && rev == cached.artwork_revision;
+    }
+    bool EqualArtwork(int8_t, int8_t) const override { return true; }
+  } cover;
+  cover.cached = s.ReadSnapshot().data;
+  NowPlayingPresentation view;
+  assert(view.PrepareInitial(cover.cached, now_ms, cover));
+  assert(std::string(view.Displayed().title.bytes) == "Title");
   api.messages.clear();
 
-  api.attributes["media_content_id"] = "synthetic-track-2";
+  if (explicit_id) api.attributes["media_content_id"] = "synthetic-track-2";
   api.attributes["media_title"] = "Second Title";
+  if (missing) api.attributes.erase("entity_picture");
   api.live();
-  const std::vector<FakeAPI::Message> expected = {
-    {"media_content_id", "synthetic-track-2"}, {"media_title", "Second Title"}};
+  std::vector<FakeAPI::Message> expected;
+  if (explicit_id) expected.emplace_back("media_content_id", "synthetic-track-2");
+  expected.emplace_back("media_title", "Second Title");
   assert(api.messages == expected);
 
-  // A metadata delta does not imply the second track's artwork is ready.
   now_ms += kInitialSnapshotQuietMs; s.loop();
-  assert(std::string(s.published.title.bytes) == "Second Title");
+  assert(std::string(s.published.title.bytes) == "Second Title" && !s.published.artwork_known);
+  const auto generation = s.published.media_generation;
+  view.Update(s.ReadSnapshot().data, now_ms, cover);
+  assert(std::string(view.Displayed().title.bytes) == "Title");
+  api.answer_one_shots(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  view.Update(s.ReadSnapshot().data, now_ms, cover);
+  now_ms += 1000; s.loop(); view.Update(s.ReadSnapshot().data, now_ms, cover);
+  assert(std::string(view.Displayed().title.bytes) == (missing ? "Title" : "Second Title"));
+  assert(s.published.artwork_known == !missing && s.published.media_generation == generation);
+  assert(view.Front().artwork_identity == cover.cached.artwork_identity && cover.copies == 1);
+  size_t pictures = 0;
+  for (const auto &msg : api.ha.outbound) pictures += msg.attribute == "entity_picture";
+  assert(pictures == 1 && api.ha.outbound.size() == api.answered);
+}
+static void picture_reply_before_next_track() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  api.sweep(); ready_art(s);
+  api.attributes["media_content_id"] = "track-b";
+  api.attributes["media_title"] = "B";
+  api.live(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  api.answer_one_shots();  // B's picture reply is still in the coalescing window.
+  api.attributes["media_content_id"] = "track-c";
+  api.attributes["media_title"] = "C";
+  api.attributes.erase("entity_picture");
+  api.live(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  assert(std::string(s.published.title.bytes) == "C" && !s.published.artwork_known);
+  const size_t first = api.answered;
+  api.answer_one_shots(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  assert(!s.published.artwork_known);
+  size_t pictures = 0;
+  for (size_t i = first; i < api.answered; ++i) pictures += api.ha.outbound[i].attribute == "entity_picture";
+  assert(pictures == 1 && api.ha.outbound.size() == api.answered);
 }
 static void live_track_progress() {
   FakeAPI api; HomeAssistantMediaSource s; available(api);
@@ -279,7 +325,7 @@ static void live_track_progress() {
     for (size_t i = first; i < outbound.size(); ++i) {
       const auto &msg = outbound[i];
       if (msg.attribute == "media_duration") ++seen_durations;
-      else positions.push_back(msg.attribute);
+      else if (msg.attribute != "entity_picture") positions.push_back(msg.attribute);
     }
     assert(seen_durations == durations);
     assert((positions == std::vector<std::string>{"media_position", "media_position_updated_at"}));
@@ -317,7 +363,8 @@ static void live_track_progress() {
   api.attributes["media_position"] = "0";
   api.live(); settle();
   assert(progress().visible && progress().duration_ms == 180000);
-  assert(outbound.size() == api.answered);
+  assert(outbound.size() == api.answered + 1 && outbound.back().attribute == "entity_picture");
+  api.answer_one_shots(); settle();
 
   track("track-e", "Track E");
   api.attributes.erase("media_duration");
@@ -621,6 +668,9 @@ int main(int argc, char **argv) {
   assert(argc == 2); std::string name = argv[1];
   if (name == "normal") normal();
   else if (name == "shared_artwork_url") shared_artwork_url();
+  else if (name == "shared_artwork_fallback_id") shared_artwork_url(false);
+  else if (name == "missing_artwork_reply") shared_artwork_url(true, true);
+  else if (name == "picture_before_track") picture_reply_before_next_track();
   else if (name == "live_track_progress") live_track_progress();
   else if (name == "fallback_track_progress") fallback_track_progress();
   else if (name == "live_removals") live_removals();
@@ -671,7 +721,7 @@ class InitialSnapshotTest(unittest.TestCase):
                    'MarkInitialField_', 'SetTransportConnected_', 'ResetState_', 'loop',
                    'OnSubscriptionRoot_', 'OnRoot_', 'OnRootState_', 'SnapshotSettled', 'UpdateSettled_',
                    'OnTitle_', 'OnArtist_', 'MarkUnsettled_', 'Publish_',
-                   'IsHomeAssistantClient_', 'RequestMissingProgress_']
+                   'IsHomeAssistantClient_', 'RequestMissingTrackFields_']
         constants = '\n'.join(unique(r'^constexpr uint32_t ' + name + r'\s*=\s*[^;]+;', cpp).group()
                               for name in ('kInitialConnectedGraceMs', 'kInitialSnapshotQuietMs',
                                            'kInitialSnapshotMaxDelayMs'))
@@ -697,6 +747,9 @@ class InitialSnapshotTest(unittest.TestCase):
 
     def test_normal_fast(self): self.scenario('normal')
     def test_shared_artwork_url_not_resent(self): self.scenario('shared_artwork_url')
+    def test_shared_artwork_fallback_id(self): self.scenario('shared_artwork_fallback_id')
+    def test_missing_artwork_reply(self): self.scenario('missing_artwork_reply')
+    def test_picture_reply_before_next_track(self): self.scenario('picture_before_track')
     def test_live_track_progress_refresh(self): self.scenario('live_track_progress')
     def test_progress_refresh_preserves_fallback_track(self): self.scenario('fallback_track_progress')
     def test_live_removals_and_replay(self): self.scenario('live_removals')

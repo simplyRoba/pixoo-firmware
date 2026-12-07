@@ -483,9 +483,10 @@ void HomeAssistantMediaSource::OnApiClientConnected(
     this->SetTransportConnected_(false, millis());
 }
 
-void HomeAssistantMediaSource::RequestMissingProgress_(
+void HomeAssistantMediaSource::RequestMissingTrackFields_(
     const pixoo::now_playing::NowPlayingData &data) {
-  if (data.has_duration && (data.has_position || data.duration_ms == 0))
+  const bool need_position = !data.has_position && (!data.has_duration || data.duration_ms != 0);
+  if (data.has_duration && !need_position && data.artwork_known)
     return;
   // HA sends only changed attributes after the initial sweep. A one-shot
   // read uses the existing callbacks without registering another subscription.
@@ -498,12 +499,16 @@ void HomeAssistantMediaSource::RequestMissingProgress_(
     request.once = true;
     const auto read = [&](const char *attribute) {
       request.attribute = StringRef(attribute);
-      return client->send_message(request);
+      if (!client->send_message(request))
+        ESP_LOGW(TAG, "Could not request %s", attribute);
     };
-    if ((!data.has_duration && !read("media_duration")) ||
-        (!data.has_position &&
-         (!read("media_position") || !read("media_position_updated_at"))))
-      ESP_LOGW(TAG, "Could not request track timing");
+    if (!data.artwork_known) read("entity_picture");
+    if (!data.has_duration) read("media_duration");
+    if (need_position) {
+      read("media_position");
+      read("media_position_updated_at");
+    }
+    return;
   }
 }
 
@@ -608,7 +613,7 @@ void HomeAssistantMediaSource::loop() {
         pixoo::now_playing::IsActivePlaybackState(data.playback_state);
     this->Publish_(data);
     if (live_track_change)
-      this->RequestMissingProgress_(data);
+      this->RequestMissingTrackFields_(data);
   }
   this->ConsumeArtworkVisibility_();
   this->ObserveArtworkCompletion_(now_ms);

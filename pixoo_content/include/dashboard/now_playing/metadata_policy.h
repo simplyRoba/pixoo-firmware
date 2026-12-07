@@ -51,7 +51,7 @@ class NowPlayingMetadataPolicy {
   struct MillisField { uint32_t value{0}; bool present{false}; bool seen{false}; uint32_t update_ms{0}; uint32_t burst{0}; };
   struct ArtworkField { uint64_t value{0}; bool present{false}; bool seen{false}; uint32_t update_ms{0}; uint32_t burst{0}; };
 
-  void Stage_(uint32_t now_ms);
+  void Stage_(uint32_t now_ms, bool track_field = false);
   void ClearStaging_();
   bool Publish_(uint32_t now_ms, NowPlayingData *published);
   void ReanchorProgress_(uint32_t now_ms);
@@ -87,6 +87,13 @@ class NowPlayingMetadataPolicy {
   MillisField duration_{};
   MillisField position_{};
   ArtworkField artwork_{};
+  bool track_field_after_picture_{false};
+  // The last confirmed reference can still own a decoded slot while the next
+  // track has no picture answer. Its revision is carried in data_.artwork_revision.
+  struct {
+    uint64_t identity{0};
+    ArtworkAvailability availability{ArtworkAvailability::kNone};
+  } artwork_resource_;
 };
 
 }  // namespace pixoo::now_playing
