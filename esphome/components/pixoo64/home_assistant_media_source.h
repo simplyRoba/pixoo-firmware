@@ -16,6 +16,7 @@
 #include "snapshot_buffer.h"
 
 namespace esphome::api {
+class APIConnection;
 class APIServer;
 }
 namespace esphome::time {
@@ -77,6 +78,7 @@ protected:
   };
   void RegisterSubscriptions_();
   static bool IsHomeAssistantClient_(std::string_view name);
+  api::APIConnection *FindHomeAssistantClient_() const;
   void RequestMissingTrackFields_(const pixoo::now_playing::NowPlayingData &data);
   void BeginInitialSnapshot_();
   void CompleteInitialSnapshot_();

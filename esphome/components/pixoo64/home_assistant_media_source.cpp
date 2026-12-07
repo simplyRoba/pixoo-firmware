@@ -323,8 +323,7 @@ void HomeAssistantMediaSource::setup() {
       this->config_revision_ = loaded.revision;
     }
   }
-  this->transport_connected_ =
-      this->api_server_->is_connected_with_state_subscription();
+  this->transport_connected_ = this->FindHomeAssistantClient_() != nullptr;
   this->setup_complete_ = true;
   this->ResetState_(millis());
   if (this->configured_)
@@ -477,6 +476,17 @@ bool HomeAssistantMediaSource::IsHomeAssistantClient_(std::string_view name) {
   return name == "Home Assistant" || name.compare(0, 15, "Home Assistant ") == 0;
 }
 
+api::APIConnection *HomeAssistantMediaSource::FindHomeAssistantClient_() const {
+  if (this->api_server_ != nullptr) {
+    for (const auto &client : this->api_server_->active_clients()) {
+      if (client->is_authenticated() && !client->is_marked_for_removal() &&
+          IsHomeAssistantClient_(client->get_name()))
+        return &*client;
+    }
+  }
+  return nullptr;
+}
+
 void HomeAssistantMediaSource::OnApiClientConnected(
     const std::string &client_info) {
   if (IsHomeAssistantClient_(client_info))
@@ -490,10 +500,7 @@ void HomeAssistantMediaSource::RequestMissingTrackFields_(
     return;
   // HA sends only changed attributes after the initial sweep. A one-shot
   // read uses the existing callbacks without registering another subscription.
-  for (const auto &client : this->api_server_->active_clients()) {
-    if (!client->is_authenticated() || client->is_marked_for_removal() ||
-        !IsHomeAssistantClient_(client->get_name()))
-      continue;
+  if (auto *client = this->FindHomeAssistantClient_()) {
     api::SubscribeHomeAssistantStateResponse request;
     request.entity_id = StringRef(this->record_.entity_id);
     request.once = true;
@@ -508,7 +515,6 @@ void HomeAssistantMediaSource::RequestMissingTrackFields_(
       read("media_position");
       read("media_position_updated_at");
     }
-    return;
   }
 }
 
@@ -590,10 +596,7 @@ void HomeAssistantMediaSource::SetTransportConnected_(bool connected,
 
 void HomeAssistantMediaSource::loop() {
   const uint32_t now_ms = millis();
-  const bool connected =
-      this->api_server_ != nullptr &&
-      this->api_server_->is_connected_with_state_subscription();
-  this->SetTransportConnected_(connected, now_ms);
+  this->SetTransportConnected_(this->FindHomeAssistantClient_() != nullptr, now_ms);
   if (this->initial_snapshot_started_ && this->initial_root_seen_ &&
       (now_ms - this->initial_last_update_ms_ >= kInitialSnapshotQuietMs ||
        now_ms - this->initial_root_received_ms_ >= kInitialSnapshotMaxDelayMs))

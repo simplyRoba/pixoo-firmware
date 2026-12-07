@@ -77,24 +77,27 @@ struct FakeClient {
   const char *get_name() const { return name.c_str(); }
   bool send_message(const Message &msg) { outbound.push_back(msg); return true; }
 };
+namespace api { using APIConnection = FakeClient; }
 struct FakeAPI {
   struct Request { std::string attr; bool once; std::function<void(StringRef)> callback; };
-  bool connected = true, exists = false;
+  bool ha_connected = true, observer_connected = false, exists = false;
   std::string root_state = "playing";
   std::map<std::string, std::string> attributes;
   std::vector<Request> requests;
-  FakeClient ha{"Home Assistant 2026.11.1"}, logs{"ESPHome Logs"};
+  FakeClient ha{"Home Assistant 2026.11.1"}, logs{"ESPHome Logs"}, observer{"State Observer"};
   FakeClient unauthenticated{"Home Assistant", false}, removed{"Home Assistant", true, true};
   size_t answered = 0;
   std::vector<FakeClient *> active_clients() {
-    if (!connected) return {};
-    return {&logs, &unauthenticated, &removed, &ha};
+    std::vector<FakeClient *> clients{&logs, &unauthenticated, &removed};
+    if (observer_connected) clients.push_back(&observer);
+    if (ha_connected) clients.push_back(&ha);
+    return clients;
   }
   using Message = std::pair<std::string, std::string>;
   std::vector<Message> messages;
   std::optional<std::string> previous_root;
   std::map<std::string, std::string> previous_attributes;
-  bool is_connected_with_state_subscription() { return connected; }
+  bool is_connected_with_state_subscription() { return ha_connected || observer_connected; }
   void add(const char*, const char* attr, std::function<void(StringRef)> cb, bool once) {
     requests.push_back({attr ? attr : "", once, cb});
   }
@@ -191,6 +194,7 @@ HARNESS = r'''
   void Publish_(const NowPlayingData &);
   void RequestMissingTrackFields_(const NowPlayingData &);
   static bool IsHomeAssistantClient_(std::string_view);
+  api::APIConnection *FindHomeAssistantClient_() const;
   static uint64_t picture_id(const std::string &url) {
     return HashNowPlayingBytes(42, url.data(), url.size());
   }
@@ -438,12 +442,12 @@ static void absent_then_reconnect() {
   available(api); api.live(); now_ms += kInitialSnapshotQuietMs; s.loop();
   ready_art(s); gate(s,true);
   assert(std::string(s.published.title.bytes) == "Title");
-  api.connected = false; s.loop(); assert(!s.SnapshotSettled());
-  api.connected = true; s.loop(); api.attributes.erase("media_artist");
+  api.ha_connected = false; s.loop(); assert(!s.SnapshotSettled());
+  api.ha_connected = true; s.loop(); api.attributes.erase("media_artist");
   api.sweep(); ready_art(s); gate(s,true);
   assert(std::string(s.published.artist.bytes).empty());
-  api.connected = false; s.loop();
-  api.connected = true; s.loop();
+  api.ha_connected = false; s.loop();
+  api.ha_connected = true; s.loop();
   api.attributes.erase("media_title"); api.attributes.erase("entity_picture");
   api.attributes["media_content_id"] = "synthetic-track-2";
   api.sweep();
@@ -451,12 +455,42 @@ static void absent_then_reconnect() {
   assert(s.published.title.size == 0 && s.published.artist.size == 0);
   unknown_artwork(s);
 }
+static void disconnect_with_other_subscriber() {
+  FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  api.observer_connected = true;
+  api.sweep(); ready_art(s);
+  struct Art : NowPlayingPresentationArtwork {
+    ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { return {}; }
+    bool CopyArtwork(int8_t, uint64_t, uint32_t, ArtworkAverage &) override { return true; }
+    bool EqualArtwork(int8_t, int8_t) const override { return false; }
+  } art;
+  NowPlayingPresentation view;
+  assert(view.PrepareInitial(s.ReadSnapshot().data, now_ms, art));
+  api.attributes["media_content_id"] = "second";
+  api.attributes["media_title"] = "Second Title";
+  api.attributes["entity_picture"] = "/second-cover";
+  api.live(); now_ms += kInitialSnapshotQuietMs; s.loop();
+  assert(s.published.artwork_availability == ArtworkAvailability::kPending);
+  view.Update(s.ReadSnapshot().data, now_ms, art);
+  assert(std::string(view.Displayed().title.bytes) == "Title");
+
+  api.ha_connected = false;
+  assert(api.is_connected_with_state_subscription());
+  s.loop(); view.Update(s.ReadSnapshot().data, now_ms, art);
+  const auto before = EstimateProgress(view.Displayed(), now_ms);
+  now_ms += 10000; s.loop(); view.Update(s.ReadSnapshot().data, now_ms, art);
+  const auto after = EstimateProgress(view.Displayed(), now_ms);
+  assert(before.visible && after.visible && after.position_ms == before.position_ms);
+  assert(view.Displayed().source_state == NowPlayingSourceState::kStale);
+  assert(std::string(view.Displayed().title.bytes) == "Title" && !s.SnapshotSettled());
+}
 static void reconnect_with_other_subscriber() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
+  api.observer_connected = true;
   api.sweep(); ready_art(s); gate(s,true);
   s.OnApiClientConnected("ESPHome Logs"); gate(s,true);
   // Aggregate subscriptions stay connected while HA authenticates a new session.
-  assert(api.connected);
+  assert(api.is_connected_with_state_subscription());
   s.OnApiClientConnected("Home Assistant 2026.11.1");
   assert(!s.SnapshotSettled() && !s.initial_root_seen_);
   api.attributes.erase("media_artist");
@@ -544,10 +578,10 @@ static void reconnect_late_picture() {
   FakeAPI api; HomeAssistantMediaSource s; available(api); init(s,api);
   api.sweep(); ready_art(s); gate(s,true);
   const auto old = s.published;
-  api.connected = false; s.loop();
+  api.ha_connected = false; s.loop();
   assert(s.published.source_state == NowPlayingSourceState::kStale);
   assert(s.published.artwork_identity == old.artwork_identity);
-  api.connected = true; s.loop();
+  api.ha_connected = true; s.loop();
   // Replaying the same content ID must not reattach the stale cover.
   api.attributes.erase("entity_picture"); api.attributes.erase("supported_features");
   api.sweep(); now_ms += kInitialSnapshotQuietMs; s.loop(); unknown_artwork(s);
@@ -692,6 +726,7 @@ int main(int argc, char **argv) {
   else if (name == "confirmed_absence") confirmed_absence();
   else if (name == "delayed_end") delayed_end();
   else if (name == "delayed_end_newer_track") delayed_end_does_not_touch_newer_track();
+  else if (name == "disconnect_with_observer") disconnect_with_other_subscriber();
   else if (name == "other_subscriber") reconnect_with_other_subscriber();
   else if (name == "attributes_first") attributes_before_root();
   else assert(false);
@@ -721,7 +756,7 @@ class InitialSnapshotTest(unittest.TestCase):
                    'MarkInitialField_', 'SetTransportConnected_', 'ResetState_', 'loop',
                    'OnSubscriptionRoot_', 'OnRoot_', 'OnRootState_', 'SnapshotSettled', 'UpdateSettled_',
                    'OnTitle_', 'OnArtist_', 'MarkUnsettled_', 'Publish_',
-                   'IsHomeAssistantClient_', 'RequestMissingTrackFields_']
+                   'IsHomeAssistantClient_', 'FindHomeAssistantClient_', 'RequestMissingTrackFields_']
         constants = '\n'.join(unique(r'^constexpr uint32_t ' + name + r'\s*=\s*[^;]+;', cpp).group()
                               for name in ('kInitialConnectedGraceMs', 'kInitialSnapshotQuietMs',
                                            'kInitialSnapshotMaxDelayMs'))
@@ -771,6 +806,7 @@ class InitialSnapshotTest(unittest.TestCase):
     def test_confirmed_absence(self): self.scenario('confirmed_absence')
     def test_delayed_end_at_or_after_deadline(self): self.scenario('delayed_end')
     def test_delayed_end_with_newer_track(self): self.scenario('delayed_end_newer_track')
+    def test_disconnect_with_other_subscriber(self): self.scenario('disconnect_with_observer')
     def test_reconnect_with_other_subscriber(self): self.scenario('other_subscriber')
     def test_attributes_before_root(self): self.scenario('attributes_first')
 
