@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #include "esp_heap_caps.h"
 
@@ -32,6 +33,7 @@ constexpr uint32_t kInitialSnapshotMaxDelayMs = 5000;
 constexpr int64_t kTimestampOldLimitSeconds = 7 * 24 * 60 * 60;
 constexpr uint64_t kArtworkIdentityDomain = 0x415254574f524b55ull; // ARTWORKU
 constexpr size_t kArtworkReadChunkBytes = 512;
+constexpr uint32_t kArtworkBodyCapabilities = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
 uint16_t *AllocateArtworkSlot() {
   // Source slots are copied only when an artwork revision changes. They are
@@ -216,22 +218,13 @@ struct HomeAssistantMediaSource::Impl {
                      "pixoo_art_http"),
         decode_worker(std::move(decode_job), 12288, 0, 1, false,
                       "pixoo_art_dec") {}
-  ~Impl() {
-    this->ReclaimHandoff();
-    if (this->published_encoded != nullptr)
-      heap_caps_free(this->published_encoded);
-  }
 
   void ReclaimHandoff() {
-    uint8_t *body = nullptr;
+    http_body::HeapBuffer body;
     taskENTER_CRITICAL(&this->artwork_mux);
-    body = this->handoff_encoded;
-    this->handoff_encoded = nullptr;
+    body.Swap(this->handoff_encoded);
     this->handoff_encoded_size = 0;
-    this->decode_pending = false;
     taskEXIT_CRITICAL(&this->artwork_mux);
-    if (body != nullptr)
-      heap_caps_free(body);
   }
 
   void PublishCompletion(const Completion &result) {
@@ -254,9 +247,8 @@ struct HomeAssistantMediaSource::Impl {
   bool visibility_dirty{false};
   bool hide_pending{false};
   Request handoff_request{};
-  uint8_t *handoff_encoded{nullptr};
+  http_body::HeapBuffer handoff_encoded;
   size_t handoff_encoded_size{0};
-  bool decode_pending{false};
   mutable portMUX_TYPE artwork_mux = portMUX_INITIALIZER_UNLOCKED;
   uint16_t *slots[artwork::kArtworkSlotCount]{nullptr, nullptr};
   uint32_t reader_pins[artwork::kArtworkSlotCount]{0, 0};
@@ -264,11 +256,8 @@ struct HomeAssistantMediaSource::Impl {
   int8_t writing_slot{-1};
   uint64_t published_identity{0};
   uint64_t writing_identity{0};
-  // This allocation is the exact validated body that produced published_slot.
-  // It is owned by that slot's publication, never copied into another cache.
-  uint8_t *published_encoded{nullptr};
-  size_t published_encoded_size{0};
-  int8_t published_encoded_slot{-1};
+  // Only the decode worker accesses this cache, which belongs to published_slot.
+  http_body::HeapBuffer published_encoded;
   uint32_t published_revision{0};
   uint32_t writing_revision{0};
   uint32_t writing_generation{0};
@@ -285,7 +274,6 @@ HomeAssistantMediaSource::~HomeAssistantMediaSource() {
     this->impl_->decode_worker.RequestStop();
     this->impl_->fetch_worker.Stop();
     this->impl_->decode_worker.Stop();
-    this->impl_->ReclaimHandoff();
     if (this->impl_->slots[0] != nullptr)
       heap_caps_free(this->impl_->slots[0]);
     if (this->impl_->slots[1] != nullptr)
@@ -902,81 +890,49 @@ void HomeAssistantMediaSource::FetchArtworkJob_() {
   if (this->impl_ == nullptr || this->impl_->fetch_worker.StopRequested())
     return;
   const Impl::Request request = this->impl_->request.Get();
-  uint8_t *encoded = nullptr;
   size_t encoded_size = 0;
-  const bool fetched =
-      this->FetchArtwork_(request.url, request.url_size, request.cancellation_generation,
-                          &encoded, &encoded_size);
+  auto encoded = this->FetchArtwork_(request.url, request.url_size,
+                                      request.cancellation_generation,
+                                      encoded_size);
   ArtworkCancellationContext cancellation{
       &this->impl_->fetch_worker, &this->impl_->eligible,
       &this->impl_->generation, request.cancellation_generation};
-  const auto current = [&cancellation]() {
-    return !ArtworkCancelled(&cancellation);
-  };
-  const auto complete_failure = [&]() {
-    this->impl_->PublishCompletion({request, false});
-  };
-
-  if (!fetched || !current()) {
-    if (encoded != nullptr)
-      heap_caps_free(encoded);
-    complete_failure();
-    return;
-  }
 
   bool handed_off = false;
-  taskENTER_CRITICAL(&this->impl_->artwork_mux);
-  if (current() && !this->impl_->decode_pending &&
-      this->impl_->handoff_encoded == nullptr) {
-    this->impl_->handoff_request = request;
-    this->impl_->handoff_encoded = encoded;
-    this->impl_->handoff_encoded_size = encoded_size;
-    this->impl_->decode_pending = true;
-    handed_off = true;
+  if (encoded) {
+    taskENTER_CRITICAL(&this->impl_->artwork_mux);
+    if (!ArtworkCancelled(&cancellation) && !this->impl_->handoff_encoded) {
+      this->impl_->handoff_request = request;
+      this->impl_->handoff_encoded.Swap(encoded);
+      this->impl_->handoff_encoded_size = encoded_size;
+      handed_off = true;
+    }
+    taskEXIT_CRITICAL(&this->impl_->artwork_mux);
   }
-  taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  if (!handed_off) {
-    heap_caps_free(encoded);
-    complete_failure();
-    return;
+  if (handed_off) {
+    if (this->impl_->decode_worker.Wake())
+      return;
+    // No other attempt can submit a handoff before completion is consumed.
+    this->impl_->ReclaimHandoff();
   }
-
-  // The handoff transfers the sole encoded-body pointer; decode owns it once
-  // it claims the pending record under artwork_mux.
-  if (this->impl_->decode_worker.Wake())
-    return;
-
-  uint8_t *unclaimed = nullptr;
-  taskENTER_CRITICAL(&this->impl_->artwork_mux);
-  if (this->impl_->decode_pending && this->impl_->handoff_encoded == encoded) {
-    unclaimed = this->impl_->handoff_encoded;
-    this->impl_->handoff_encoded = nullptr;
-    this->impl_->handoff_encoded_size = 0;
-    this->impl_->decode_pending = false;
-  }
-  taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  if (unclaimed != nullptr)
-    heap_caps_free(unclaimed);
-  complete_failure();
+  encoded.Reset();
+  this->impl_->PublishCompletion({request, false});
 }
 
 void HomeAssistantMediaSource::DecodeArtworkJob_() {
   if (this->impl_ == nullptr)
     return;
   Impl::Request request{};
-  uint8_t *encoded = nullptr;
+  http_body::HeapBuffer encoded;
   size_t encoded_size = 0;
   taskENTER_CRITICAL(&this->impl_->artwork_mux);
-  if (this->impl_->decode_pending) {
+  if (this->impl_->handoff_encoded) {
     request = this->impl_->handoff_request;
-    encoded = this->impl_->handoff_encoded;
-    encoded_size = this->impl_->handoff_encoded_size;
-    this->impl_->handoff_encoded = nullptr;
-    this->impl_->handoff_encoded_size = 0;
-    this->impl_->decode_pending = false;
+    encoded.Swap(this->impl_->handoff_encoded);
+    encoded_size = std::exchange(this->impl_->handoff_encoded_size, 0);
   }
   taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  if (encoded == nullptr)
+  if (!encoded)
     return;
 
   ArtworkCancellationContext cancellation{
@@ -991,36 +947,14 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
   bool reused = false;
   int8_t target_slot = -1;
   uint16_t *target = nullptr;
-  uint8_t *cached_encoded = nullptr;
-  size_t cached_encoded_size = 0;
-  int8_t cached_slot = -1;
+  // Only the decode worker publishes slots and replaces their encoded cache.
+  // Compare the bounded PSRAM bodies outside the cross-core publication lock.
+  const auto &cached = this->impl_->published_encoded;
+  const bool body_matches = current() && artwork::EncodedBodiesEqual(
+      encoded.data(), encoded_size, cached.data(), cached.capacity());
   if (current()) {
     taskENTER_CRITICAL(&this->impl_->artwork_mux);
-    const int8_t published = this->impl_->published_slot;
-    if (published >= 0 &&
-        published < static_cast<int8_t>(artwork::kArtworkSlotCount) &&
-        this->impl_->slots[published] != nullptr &&
-        this->impl_->published_encoded_slot == published) {
-      cached_encoded = this->impl_->published_encoded;
-      cached_encoded_size = this->impl_->published_encoded_size;
-      cached_slot = published;
-    }
-    taskEXIT_CRITICAL(&this->impl_->artwork_mux);
-  }
-  // Only this decode worker replaces published_encoded, and destruction waits
-  // for it to stop. Compare the bounded PSRAM bodies without holding the
-  // cross-core publication lock.
-  const bool body_matches =
-      current() && artwork::EncodedBodiesEqual(
-                       encoded, encoded_size, cached_encoded,
-                       cached_encoded_size);
-  if (current()) {
-    taskENTER_CRITICAL(&this->impl_->artwork_mux);
-    if (body_matches && current() && cached_slot >= 0 &&
-        this->impl_->published_slot == cached_slot &&
-        this->impl_->published_encoded_slot == cached_slot &&
-        this->impl_->published_encoded == cached_encoded &&
-        this->impl_->published_encoded_size == cached_encoded_size) {
+    if (body_matches && current()) {
       // Readers may continue using this slot: its pixels do not change.
       this->impl_->published_identity = request.identity;
       this->impl_->published_revision = request.revision;
@@ -1047,11 +981,19 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
   artwork::DecodeStatus decode_status = artwork::DecodeStatus::kDecodeFailed;
   if (target != nullptr && current()) {
     decode_status = artwork::DecodeArtwork(
-        encoded, encoded_size, target, artwork::kArtworkPixelCount, nullptr,
-        ArtworkCancelled, &cancellation);
+        encoded.data(), encoded_size, target, artwork::kArtworkPixelCount,
+        nullptr, ArtworkCancelled, &cancellation);
   }
 
-  uint8_t *previous_encoded = nullptr;
+  // Shrink only newly decoded, still-current bodies. An empty cache does not
+  // prevent publishing the pixels; publication rechecks cancellation below.
+  http_body::HeapBuffer cache;
+  if (decode_status == artwork::DecodeStatus::kSuccess && current()) {
+    cache = std::move(encoded).TakeExact(encoded_size, [](void *data, size_t size) {
+      return heap_caps_realloc(data, size, kArtworkBodyCapabilities);
+    });
+  }
+
   if (!reused) {
     taskENTER_CRITICAL(&this->impl_->artwork_mux);
     const bool owns_target =
@@ -1065,14 +1007,10 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
     if (decode_status == artwork::DecodeStatus::kSuccess && owns_target &&
         current() && target_slot != this->impl_->published_slot &&
         this->impl_->reader_pins[target_slot] == 0) {
-      previous_encoded = this->impl_->published_encoded;
       this->impl_->published_slot = target_slot;
       this->impl_->published_identity = request.identity;
       this->impl_->published_revision = request.revision;
-      this->impl_->published_encoded = encoded;
-      this->impl_->published_encoded_size = encoded_size;
-      this->impl_->published_encoded_slot = target_slot;
-      encoded = nullptr;
+      this->impl_->published_encoded.Swap(cache);
       completion.succeeded = true;
     }
     if (owns_target) {
@@ -1084,10 +1022,8 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
     taskEXIT_CRITICAL(&this->impl_->artwork_mux);
   }
 
-  if (encoded != nullptr)
-    heap_caps_free(encoded);
-  if (previous_encoded != nullptr)
-    heap_caps_free(previous_encoded);
+  encoded.Reset();
+  cache.Reset();
 
   if (current() && target != nullptr &&
       decode_status != artwork::DecodeStatus::kSuccess &&
@@ -1102,17 +1038,12 @@ void HomeAssistantMediaSource::DecodeArtworkJob_() {
   this->impl_->PublishCompletion(completion);
 }
 
-bool HomeAssistantMediaSource::FetchArtwork_(const char *url, size_t url_size,
-                                             uint32_t generation,
-                                             uint8_t **encoded,
-                                             size_t *encoded_size) {
-  if (this->impl_ == nullptr || encoded == nullptr || encoded_size == nullptr)
-    return false;
-  *encoded = nullptr;
-  *encoded_size = 0;
-  if (url == nullptr || url_size == 0 || this->http_ == nullptr ||
-      this->http_gate_ == nullptr)
-    return false;
+http_body::HeapBuffer HomeAssistantMediaSource::FetchArtwork_(
+    const char *url, size_t url_size, uint32_t generation, size_t &encoded_size) {
+  encoded_size = 0;
+  if (this->impl_ == nullptr || url == nullptr || url_size == 0 ||
+      this->http_ == nullptr || this->http_gate_ == nullptr)
+    return {};
   const auto cancelled = [this, generation]() {
     return this->impl_->fetch_worker.StopRequested() ||
            !this->impl_->eligible.load(std::memory_order_acquire) ||
@@ -1122,7 +1053,7 @@ bool HomeAssistantMediaSource::FetchArtwork_(const char *url, size_t url_size,
 
   const http_body::ReadOptions options{artwork::kMaxEncodedBytes,
                                        kArtworkReadChunkBytes,
-                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT};
+                                       kArtworkBodyCapabilities};
   auto body =
       http_body::GetBounded(this->http_, this->http_gate_,
                             std::string(url, url_size), options, cancelled);
@@ -1132,23 +1063,22 @@ bool HomeAssistantMediaSource::FetchArtwork_(const char *url, size_t url_size,
                http_body::ReadStatusName(body.status), body.http_status,
                body.received_bytes);
     }
-    return false;
+    return {};
   }
 
   if (cancelled())
-    return false;
+    return {};
   const artwork::ImageMagic candidate_magic =
       artwork::ClassifyMagic(body.body.data(), body.received_bytes);
   if (candidate_magic != artwork::ImageMagic::kPng &&
       candidate_magic != artwork::ImageMagic::kJpeg) {
     ESP_LOGW(TAG, "artwork body has unsupported magic (%zu bytes)",
              body.received_bytes);
-    return false;
+    return {};
   }
-  *encoded = body.body.Release();
-  *encoded_size = body.received_bytes;
-  ESP_LOGD(TAG, "artwork fetched: %zu bytes", *encoded_size);
-  return true;
+  encoded_size = body.received_bytes;
+  ESP_LOGD(TAG, "artwork fetched: %zu bytes", encoded_size);
+  return std::move(body.body);
 }
 
 void HomeAssistantMediaSource::OnSubscriptionRoot_(StringRef value) {

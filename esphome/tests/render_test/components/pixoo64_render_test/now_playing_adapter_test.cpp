@@ -15,6 +15,7 @@
 #include "progressive_jpeg.h"
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <unity.h>
@@ -25,6 +26,7 @@ extern "C" void tearDown() {}
 #include "now_playing_config.h"
 #include "artwork_decoder.h"
 #include "artwork_fetch_policy.h"
+#include "heap_buffer.h"
 #include "http_body_policy.h"
 #include "metadata_policy.h"
 #include "weather_fetch_policy.h"
@@ -755,6 +757,83 @@ static void test_artwork_fetch_policy_and_magic() {
   pins[0] = 1;
   pins[1] = 0;
   TEST_ASSERT_EQUAL_INT8(1, artwork::SelectWritableSlot(-1, pins));
+}
+
+static void test_artwork_encoded_cache_owns_only_exact_bodies() {
+  using esphome::pixoo64::adapters::http_body::HeapBuffer;
+  const auto png = MakeRgbPng(1, 1, {123, 45, 200});
+  const size_t size = png.size();
+  const auto make_body = [&](size_t capacity) {
+    auto body = HeapBuffer::Allocate(capacity, 0);
+    TEST_ASSERT_NOT_NULL(body.data());
+    std::memcpy(body.data(), png.data(), size);
+    return body;
+  };
+  unsigned reallocations = 0;
+  void *replacement = nullptr;
+  const auto moving_realloc = [&](void *data, size_t requested) -> void * {
+    ++reallocations;
+    TEST_ASSERT_EQUAL_UINT(size, requested);
+    void *moved = std::malloc(requested);
+    TEST_ASSERT_NOT_NULL(moved);
+    TEST_ASSERT_TRUE(moved != data);
+    std::memcpy(moved, data, requested);
+    std::free(data);
+    replacement = moved;
+    return moved;
+  };
+
+  auto transfer = make_body(size);
+  const auto *exact = transfer.data();
+  auto published = std::move(transfer).TakeExact(size, moving_realloc);
+  TEST_ASSERT_NULL(transfer.data());
+  TEST_ASSERT_EQUAL_UINT(0, transfer.capacity());
+  TEST_ASSERT_EQUAL_PTR(exact, published.data());
+  TEST_ASSERT_EQUAL_UINT(size, published.capacity());
+  TEST_ASSERT_EQUAL_UINT(0, reallocations);
+
+  // A larger transfer moves once. Publishing swaps the old cache out to be
+  // freed after leaving the critical section.
+  transfer = make_body(artwork::kMaxEncodedBytes);
+  auto cache = std::move(transfer).TakeExact(size, moving_realloc);
+  TEST_ASSERT_NULL(transfer.data());
+  TEST_ASSERT_EQUAL_UINT(0, transfer.capacity());
+  TEST_ASSERT_EQUAL_UINT(1, reallocations);
+  published.Swap(cache);
+  TEST_ASSERT_EQUAL_PTR(exact, cache.data());
+  cache.Reset();
+  TEST_ASSERT_EQUAL_PTR(replacement, published.data());
+  TEST_ASSERT_EQUAL_UINT(size, published.capacity());
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(png.data(), published.data(), size);
+
+  // Realloc failure consumes the oversized body, not the decoded pixels.
+  transfer = make_body(artwork::kMaxEncodedBytes);
+  std::array<uint16_t, artwork::kArtworkPixelCount> pixels{};
+  TEST_ASSERT_TRUE(artwork::DecodeArtwork(transfer.data(), size, pixels.data(),
+                                          pixels.size()) == artwork::DecodeStatus::kSuccess);
+  auto *original = transfer.data();
+  cache = std::move(transfer).TakeExact(size, [&](void *data, size_t requested) -> void * {
+    ++reallocations;
+    TEST_ASSERT_EQUAL_PTR(original, data);
+    TEST_ASSERT_EQUAL_UINT(size, requested);
+    return nullptr;
+  });
+  TEST_ASSERT_EQUAL_UINT(2, reallocations);
+  TEST_ASSERT_NULL(transfer.data());
+  TEST_ASSERT_EQUAL_UINT(0, transfer.capacity());
+  published.Swap(cache);
+  cache.Reset();
+  TEST_ASSERT_NULL(published.data());
+  TEST_ASSERT_EQUAL_UINT(0, published.capacity());
+  AssertArtworkIsColor(pixels, 123, 45, 200);
+
+  for (size_t invalid : {size_t{0}, size + 1}) {
+    transfer = make_body(size);
+    cache = std::move(transfer).TakeExact(invalid, moving_realloc);
+    TEST_ASSERT_NULL(cache.data());
+    TEST_ASSERT_NULL(transfer.data());
+  }
+  TEST_ASSERT_EQUAL_UINT(2, reallocations);
 }
 
 static void test_artwork_attempt_completion_blocks_admission_until_consumed() {
@@ -1666,6 +1745,7 @@ int RunNowPlayingAdapterTests() {
   RUN_TEST(test_home_assistant_urls);
   RUN_TEST(test_artwork_urls);
   RUN_TEST(test_artwork_fetch_policy_and_magic);
+  RUN_TEST(test_artwork_encoded_cache_owns_only_exact_bodies);
   RUN_TEST(test_artwork_attempt_completion_blocks_admission_until_consumed);
   RUN_TEST(test_artwork_crop_mapping_and_color_math);
   RUN_TEST(test_png_chunk_validation);

@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-#include "esp_heap_caps.h"
-
 #include "esphome/components/http_request/http_request.h"
 #include "esphome/core/hal.h"
 #include "http_body_policy.h"
@@ -49,46 +47,6 @@ const char *ReadStatusName(ReadStatus status) {
     return "body incomplete";
   }
   return "unknown";
-}
-
-HeapBuffer::~HeapBuffer() { this->Reset(); }
-
-HeapBuffer::HeapBuffer(HeapBuffer &&other) noexcept
-    : data_(other.data_), capacity_(other.capacity_) {
-  other.data_ = nullptr;
-  other.capacity_ = 0;
-}
-
-HeapBuffer &HeapBuffer::operator=(HeapBuffer &&other) noexcept {
-  if (this != &other) {
-    this->Reset();
-    this->data_ = other.data_;
-    this->capacity_ = other.capacity_;
-    other.data_ = nullptr;
-    other.capacity_ = 0;
-  }
-  return *this;
-}
-
-HeapBuffer HeapBuffer::Allocate(size_t size, uint32_t capabilities) {
-  if (size == 0)
-    return {};
-  return HeapBuffer(
-      static_cast<uint8_t *>(heap_caps_malloc(size, capabilities)), size);
-}
-
-uint8_t *HeapBuffer::Release() {
-  uint8_t *data = this->data_;
-  this->data_ = nullptr;
-  this->capacity_ = 0;
-  return data;
-}
-
-void HeapBuffer::Reset() {
-  if (this->data_ != nullptr)
-    heap_caps_free(this->data_);
-  this->data_ = nullptr;
-  this->capacity_ = 0;
 }
 
 ReadResult GetBounded(http_request::HttpRequestComponent *http,

@@ -29,6 +29,9 @@ class HttpRequestComponent;
 namespace esphome::pixoo64::adapters {
 
 class HttpRequestGate;
+namespace http_body {
+class HeapBuffer;
+}
 
 class HomeAssistantMediaSource final
     : public Component,
@@ -110,8 +113,8 @@ protected:
   void ScheduleArtwork_(uint32_t now_ms);
   void FetchArtworkJob_();
   void DecodeArtworkJob_();
-  bool FetchArtwork_(const char *url, size_t url_size, uint32_t generation,
-                     uint8_t **encoded, size_t *encoded_size);
+  http_body::HeapBuffer FetchArtwork_(const char *url, size_t url_size,
+                                     uint32_t generation, size_t &encoded_size);
 
   api::APIServer *api_server_{nullptr};
   time::RealTimeClock *clock_{nullptr};
