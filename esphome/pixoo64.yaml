@@ -85,6 +85,8 @@ esphome:
     - ../pixoo_content/src/dashboard/now_playing/now_playing_presentation.cpp
     - ../pixoo_content/include/dashboard/now_playing/metadata_policy.h
     - ../pixoo_content/src/dashboard/now_playing/metadata_policy.cpp
+    - ../pixoo_content/include/dashboard/now_playing/playback_session.h
+    - ../pixoo_content/src/dashboard/now_playing/playback_session.cpp
 
 esp32:
   board: esp-wrover-kit
