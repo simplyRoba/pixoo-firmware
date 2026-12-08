@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -307,15 +309,34 @@ class PublicCliTest(unittest.TestCase):
             WEATHER.build_binary(Path("/tmp/build-root")),
             Path("/tmp/build-root") / WEATHER.BUILD_NAME / ".pioenvs" / WEATHER.BUILD_NAME / "program",
         )
-        generated = WEATHER.build_yaml(
-            [WEATHER.Shot("sunny", "sunny", WEATHER.NOON_EPOCH, 20, [0])],
-            Path("/tmp/weather-frames"),
-        )
-        self.assertNotIn("\ntext:\n", generated)
-        self.assertNotIn("    panel_text:", generated)
-        self.assertIn("    notification_font: font_8\n", generated)
-        self.assertIn("    animation_only: true\n", generated)
-        self.assertNotIn("    now_playing_source:", generated)
+
+    def test_weather_default_config_generates_host_sources(self):
+        args = WEATHER.parse_args([])
+        shots, _ = WEATHER.make_shots(args, WEATHER.frame_times(args))
+        with (
+            tempfile.TemporaryDirectory() as build_dir,
+            tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", suffix=".yaml", prefix=".weather-gif-test-", dir=WEATHER.TEST_DIR
+            ) as config,
+        ):
+            output_dir = Path(build_dir) / "frames # test"
+            config.write(WEATHER.build_yaml(shots, output_dir))
+            config.flush()
+            result = subprocess.run(
+                [sys.executable, "-m", "esphome", "compile", "--only-generate", config.name],
+                env=dict(os.environ, ESPHOME_BUILD_PATH=build_dir),
+                cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            sources = Path(build_dir) / WEATHER.BUILD_NAME / "src"
+            defines = (sources / "esphome/core/defines.h").read_text(encoding="utf-8")
+            self.assertIn("#define USE_LIGHT\n", defines)
+            main = (sources / "main.cpp").read_text(encoding="utf-8")
+            self.assertIn("->set_animation_only(true);", main)
+            self.assertIn("->set_notification_font(font_8);", main)
+            self.assertIn(f"->set_output_dir({json.dumps(str(output_dir))});", main)
+            self.assertIn(f'"{shots[-1].snapshot(len(shots[-1].times_ms) - 1)}"', main)
+            self.assertNotIn("->set_now_playing_source(", main)
 
     def test_uart_requires_paths_and_validates_baud(self):
         parser = UART.build_parser()

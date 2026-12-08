@@ -14,6 +14,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -40,31 +41,6 @@ NIGHT_EPOCH = 1616460000
 DAYCYCLE_START = 1616367600
 DAYCYCLE_END = 1616454000
 
-YAML_PREAMBLE = """
-external_components:
-  - source:
-      type: local
-      path: ../../components
-    components: [pixoo64_content]
-  - source:
-      type: local
-      path: components
-    components: [pixoo64_render_test]
-
-font:
-  - file: ../../fonts/TomThumb.bdf
-    id: font_5
-    glyphs: ' !"#$%&''()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~°'
-  - file: ../../fonts/PixelOperator8.ttf
-    id: font_8
-    size: 8
-    glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
-  - file: ../../fonts/PixelOperator.ttf
-    id: font_16
-    size: 16
-    glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
-"""
-
 
 class Shot:
     """One dashboard plus the animation times to capture from it."""
@@ -81,10 +57,14 @@ class Shot:
 
 
 def build_yaml(shots: list[Shot], output_dir: Path) -> str:
-    source = (TEST_DIR / "render_test.yaml").read_text(encoding="utf-8")
-    head = source[: source.index("\nhost:\n")]
-    head = head.replace("name: pixoo64-render-test", f"name: {BUILD_NAME}")
-    out = [head, "\nhost:\njson:\n", YAML_PREAMBLE, "\npixoo64_render_test:\n"]
+    out = [f"""packages:
+  host_render: !include host_render.yaml
+
+esphome:
+  name: {BUILD_NAME}
+
+pixoo64_render_test:
+"""]
     for shot in shots:
         out.append(
             f"""  - id: src_{shot.name}
@@ -104,11 +84,7 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
         )
     out.extend([
         "\npixoo64_content:\n",
-        "  id: gif_content\n",
         f"  default_dashboard: {shots[0].name}\n",
-        "  notification_font: font_8\n",
-        "  firmware_update_title_font: font_16\n",
-        "  firmware_update_detail_font: font_5\n",
         "  dashboards:\n",
     ])
     for shot in shots:
@@ -125,10 +101,7 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
         )
     out.extend([
         "\ndisplay:\n",
-        "  - platform: pixoo64_render_test\n",
-        "    id: gif_display\n",
-        "    content_controller: gif_content\n",
-        "    notification_font: font_8\n",
+        "  - id: !extend render_test_panel\n",
         "    animation_only: true\n",
         "    animation_frames:\n",
     ])
@@ -137,7 +110,7 @@ def build_yaml(shots: list[Shot], output_dir: Path) -> str:
             out.append(f"      - dashboard: {shot.name}\n")
             out.append(f"        now_ms: {now_ms}\n")
             out.append(f"        snapshot: {shot.snapshot(index)}\n")
-    out.append(f"    output_dir: {output_dir}\n")
+    out.append(f"    output_dir: {json.dumps(str(output_dir), ensure_ascii=False)}\n")
     return "".join(out)
 
 
@@ -227,11 +200,15 @@ def make_shots(args: argparse.Namespace, times: list[int]) -> tuple[list[Shot], 
     return shots, gifs
 
 
+def frame_times(args: argparse.Namespace) -> list[int]:
+    step_ms = round(1000 / args.fps)
+    count = max(2, round(args.seconds * args.fps))
+    return [index * step_ms for index in range(count)]
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    step_ms = int(round(1000 / args.fps))
-    count = max(2, int(round(args.seconds * args.fps)))
-    times = [index * step_ms for index in range(count)]
+    times = frame_times(args)
     shots, gifs = make_shots(args, times)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -276,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                 frames = load_frames(paths, args.scale)
                 gif_path = OUT_DIR / f"{gif_name}.gif"
                 save_options: dict[str, object] = {
-                    "save_all": True, "append_images": frames[1:], "duration": step_ms, "optimize": False,
+                    "save_all": True, "append_images": frames[1:], "duration": times[1], "optimize": False,
                 }
                 if not args.daycycle:
                     save_options["loop"] = 0

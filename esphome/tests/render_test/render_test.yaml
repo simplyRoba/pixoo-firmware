@@ -6,117 +6,11 @@
 # labels are stable on the host (the host RTC would report wall-clock time).
 # Run:    esphome compile esphome/tests/render_test/render_test.yaml, then run the binary
 # Update: PIXOO_UPDATE_SNAPSHOTS=1 <built binary>
+packages:
+  host_render: !include host_render.yaml
+
 esphome:
   name: pixoo64-render-test
-  includes:
-    - ../../components/pixoo64_content/dashboard
-    - ../../components/pixoo64_content/timing
-    - ../../components/pixoo64_content/notification
-    - ../../components/pixoo64_content/reaction
-    - ../../../pixoo_protocol/include/pixoo_cmd.h
-    - ../../../pixoo_protocol/include/pixoo_frame.h
-    - ../../../pixoo_protocol/src/pixoo_frame.cpp
-    - ../../../pixoo_protocol/include/pixoo_framebuffer.h
-    - ../../../pixoo_protocol/src/pixoo_framebuffer.cpp
-    - ../../../pixoo_content/include/dashboard/weather/weather_data.h
-    - ../../../pixoo_content/src/dashboard/weather/weather_data.cpp
-    - ../../../pixoo_content/include/dashboard/weather/weather_source.h
-    - ../../../pixoo_content/include/dashboard/weather/wmo.h
-    - ../../../pixoo_content/src/dashboard/weather/wmo.cpp
-    - ../../../pixoo_content/include/dashboard/weather/weather_effects.h
-    - ../../../pixoo_content/src/dashboard/weather/weather_effects.cpp
-    - ../../../pixoo_content/include/dashboard/weather/sky_astronomy.h
-    - ../../../pixoo_content/src/dashboard/weather/sky_astronomy.cpp
-    - ../../../pixoo_content/include/dashboard/clock/split_flap.h
-    - ../../../pixoo_content/src/dashboard/clock/split_flap.cpp
-    - ../../../pixoo_content/include/dashboard/clock/analog_clock.h
-    - ../../../pixoo_content/src/dashboard/clock/analog_clock.cpp
-    - ../../../pixoo_content/include/dashboard/clock/binary_clock.h
-    - ../../../pixoo_content/src/dashboard/clock/binary_clock.cpp
-    - ../../../pixoo_content/include/dashboard/clock/digital_clock.h
-    - ../../../pixoo_content/src/dashboard/clock/digital_clock.cpp
-    - ../../../pixoo_content/include/dashboard/clock/shadow_clock.h
-    - ../../../pixoo_content/src/dashboard/clock/shadow_clock.cpp
-    - ../../../pixoo_content/include/dashboard/ddp/ddp_frame.h
-    - ../../../pixoo_content/src/dashboard/ddp/ddp_frame.cpp
-    - ../../../pixoo_content/include/dashboard/equalizer/spectrum.h
-    - ../../../pixoo_content/include/dashboard/equalizer/equalizer_processor.h
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_data.h
-    - ../../../pixoo_content/src/dashboard/now_playing/now_playing_data.cpp
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_source.h
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_text.h
-    - ../../../pixoo_content/src/dashboard/now_playing/now_playing_text.cpp
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_art.h
-    - ../../../pixoo_content/src/dashboard/now_playing/now_playing_art.cpp
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_timing.h
-    - ../../../pixoo_content/src/dashboard/now_playing/now_playing_timing.cpp
-    - ../../../pixoo_content/include/dashboard/now_playing/now_playing_presentation.h
-    - ../../../pixoo_content/src/dashboard/now_playing/now_playing_presentation.cpp
-    - ../../../pixoo_content/include/dashboard/now_playing/metadata_policy.h
-    - ../../../pixoo_content/src/dashboard/now_playing/metadata_policy.cpp
-    - ../../components/pixoo64/artwork_decoder.h
-    - ../../components/pixoo64/artwork_decoder.cpp
-    - ../../components/pixoo64/progressive_jpeg.h
-    - ../../components/pixoo64/progressive_jpeg.c
-    - ../../components/pixoo64/artwork_fetch_policy.h
-    - ../../components/pixoo64/http_body_policy.h
-    - ../../components/pixoo64/weather_fetch_policy.h
-    - ../../components/pixoo64/open_meteo_parser.h
-    - ../../components/pixoo64/now_playing_config.h
-    - ../../components/pixoo64/now_playing_config.cpp
-    - ../../components/pixoo64/light_entity_sync.h
-    - ../../components/pixoo64/render_worker_bridge.h
-    - ../../components/pixoo64/render_worker_queue.h
-    - components/pixoo64_render_test/unity_config.h
-    - ../../../pixoo_app/include/app_state.h
-    - ../../../pixoo_app/src/app_state.cpp
-    - ../../../pixoo_app/include/frame_metrics.h
-    - ../../../pixoo_app/include/light_state_publication_guard.h
-    - ../../../pixoo_app/include/pixoo_output.h
-    - ../../../pixoo_app/src/pixoo_output.cpp
-    - ../../../pixoo_app/include/firmware_app.h
-    - ../../../pixoo_app/src/firmware_app.cpp
-    - ../../../pixoo_app/include/pixoo_sound.h
-
-host:
-json:
-
-output:
-  - platform: template
-    id: test_light_output
-    type: float
-    write_action:
-      - lambda: return;
-
-light:
-  - platform: monochromatic
-    id: test_light
-    output: test_light_output
-    internal: true
-    default_transition_length: 0s
-
-external_components:
-  - source:
-      type: local
-      path: ../../components
-    components: [pixoo64_content]
-  - source:
-      type: local
-      path: components
-    components: [pixoo64_render_test]
-
-font:
-  - file: ../../fonts/TomThumb.bdf
-    id: font_5
-    glyphs: ' !"#$%&''()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~°'
-  - file: ../../fonts/PixelOperator8.ttf
-    id: font_8
-    size: 8
-    glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
-  - file: ../../fonts/PixelOperator.ttf
-    id: font_16
-    size: 16
-    glyphs: !include ../../fonts/pixel_operator_glyphs.yaml
 
 # Public fixture: Berlin city center (52.5200 N, 13.4050 E).
 # One fixed snapshot per frame, served through the WeatherSource port in place
@@ -684,13 +578,7 @@ pixoo64_render_test:
         artwork_copy_ready_at_ms: 60000
 
 pixoo64_content:
-  id: render_test_content_controller
   default_dashboard: weather_forecast_sunny
-  notification_font: font_8
-  firmware_update_title_font: font_16
-  firmware_update_detail_font: font_5
-  loading_title_font: font_16
-  loading_label_font: font_5
   dashboards:
     - platform: now_playing
       id: now_playing_dashboard
@@ -1241,10 +1129,7 @@ pixoo64_content:
       fixed_time: 1616434799
 
 display:
-  - platform: pixoo64_render_test
-    id: render_test_panel
-    content_controller: render_test_content_controller
-    notification_font: font_8
+  - id: !extend render_test_panel
     equalizer: equalizer_dashboard
     now_playing_source: src_now_playing
     now_playing_dashboard: now_playing_dashboard
