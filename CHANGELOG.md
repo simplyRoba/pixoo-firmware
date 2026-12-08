@@ -1,5 +1,70 @@
 # Changelog
 
+## [4.0.0](https://github.com/simplyRoba/pixoo-firmware/compare/v3.0.1...v4.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove Text and Game of Life dashboards ([#29](https://github.com/simplyRoba/pixoo-firmware/issues/29))
+
+### Features
+
+* remove Text and Game of Life dashboards ([#29](https://github.com/simplyRoba/pixoo-firmware/issues/29)) ([c613138](https://github.com/simplyRoba/pixoo-firmware/commit/c613138dca3eafdf6dd0a6217668ab6e36b2578d))
+* report notification and reaction queue admission ([ef6e9d5](https://github.com/simplyRoba/pixoo-firmware/commit/ef6e9d5ec9d16a191613fb31f685088c99d15408))
+* show dashboard names in an animated edge-glow loader ([a605e6a](https://github.com/simplyRoba/pixoo-firmware/commit/a605e6a9ed2b9bd5c862794a0fed6b9e7c569b8a))
+
+
+### Bug Fixes
+
+* bound dashboard handoff while sources are unavailable ([1d6b5b1](https://github.com/simplyRoba/pixoo-firmware/commit/1d6b5b185f77013f40c201cb17b8f46ea6b85acc))
+* catch up playback progress after Home Assistant reconnects ([9a71704](https://github.com/simplyRoba/pixoo-firmware/commit/9a71704afe7f67e616d9cace3fca4cd3f60c1eab))
+* commit the first now-playing title and cover together ([2fe56bb](https://github.com/simplyRoba/pixoo-firmware/commit/2fe56bbb872b41d1505f49b992807b7b49f19e3f))
+* confirm shared artwork on track changes ([1058a4e](https://github.com/simplyRoba/pixoo-firmware/commit/1058a4ea6bc260c765453c178ef079536e4d4352))
+* detect Home Assistant disconnects in Now Playing ([ecff3db](https://github.com/simplyRoba/pixoo-firmware/commit/ecff3dbd3857ddee2f992f199dce3d8376350704))
+* freeze retained now-playing progress on disconnect ([3cb9d6b](https://github.com/simplyRoba/pixoo-firmware/commit/3cb9d6b05b99e2baefd343c3c5278ec6505a06e0))
+* give the panel worker exclusive power-channel ownership ([15f28e7](https://github.com/simplyRoba/pixoo-firmware/commit/15f28e7100be37cd1d41eac427d0eab453dd0342))
+* keep the dashboard loader while cover art is unresolved ([716f618](https://github.com/simplyRoba/pixoo-firmware/commit/716f618a394abc0180de2dcbeb22055f983c2d66))
+* make restart independent of worker output capacity ([d2662b2](https://github.com/simplyRoba/pixoo-firmware/commit/d2662b2c52260b0e8cf2c1e5b95f04e73bca9fca))
+* match weather forecasts by absolute timestamp ([f690c18](https://github.com/simplyRoba/pixoo-firmware/commit/f690c18d5a1b0a239965ce77081111c81cbe228c))
+* preserve light command order across the render worker ([8b8e4cd](https://github.com/simplyRoba/pixoo-firmware/commit/8b8e4cd7f6641ff2c638f88a765375a875ade5d8))
+* preserve manual brightness on solar power changes ([e79e36d](https://github.com/simplyRoba/pixoo-firmware/commit/e79e36dbccddcafba3569569f1b6c2da476a043f))
+* preserve user solar brightness command order ([47d22b5](https://github.com/simplyRoba/pixoo-firmware/commit/47d22b56d22c04f463b5c54bcfe736093e01594b))
+* prevent HTTP artwork downloads in HTTPS setups ([9efae6f](https://github.com/simplyRoba/pixoo-firmware/commit/9efae6f39121ecf72b5e733fd97fdf1ee93febc6))
+* prevent playback position from carrying into the next track ([2697f35](https://github.com/simplyRoba/pixoo-firmware/commit/2697f35473d305e5b68081fee97866ac630c2837))
+* reconcile rejected light commands with worker state ([a5fc999](https://github.com/simplyRoba/pixoo-firmware/commit/a5fc9999e24dfdf7f04471792cdbbfde7d1f651f))
+* refresh missing playback progress on track changes ([22e9c48](https://github.com/simplyRoba/pixoo-firmware/commit/22e9c4822f735c415167cf874250c7b04c564a94))
+* report the actual timer start result ([ef746fc](https://github.com/simplyRoba/pixoo-firmware/commit/ef746fcfa779750c91cb130c3d39193aed500496))
+* require encrypted native firmware updates ([37a6319](https://github.com/simplyRoba/pixoo-firmware/commit/37a6319d3e110ca6638a89cc8e187d4175a3f36c))
+* reserve microphone samples until analysis finishes ([302f5de](https://github.com/simplyRoba/pixoo-firmware/commit/302f5def3387473541009d6343e096e6577f0707))
+* right-size retained artwork bodies ([0bc5254](https://github.com/simplyRoba/pixoo-firmware/commit/0bc5254b6189ccd8f56e0ed1f8bfdb01c48b3869))
+* serialize now-playing artwork attempts through completion ([96ad13a](https://github.com/simplyRoba/pixoo-firmware/commit/96ad13ac3954575896194a83d91dc28d1a99bc6f))
+* share host composition with weather GIF renderer ([cfb6a2b](https://github.com/simplyRoba/pixoo-firmware/commit/cfb6a2b977629e110c3ac4902b08e4296d19cb05))
+* share one weather view across each frame ([adb787a](https://github.com/simplyRoba/pixoo-firmware/commit/adb787aa30992b4775fde3ce0eb67a9998e60c73))
+* show the named loader immediately for pending now-playing art ([74ab183](https://github.com/simplyRoba/pixoo-firmware/commit/74ab183691b57a507ea673bfd4e6118501f72548))
+* silence the buzzer before OTA upload ([16a2fa3](https://github.com/simplyRoba/pixoo-firmware/commit/16a2fa38696e8f015dbe3ba77c83490863aa4ba4))
+* stop dashboard work on a latched panel fault ([92eaef8](https://github.com/simplyRoba/pixoo-firmware/commit/92eaef8bef0ef241fd7ca0ee2866e7b5031923c7))
+* stop microphone capture before OTA writes ([6d36d17](https://github.com/simplyRoba/pixoo-firmware/commit/6d36d1735658e478cbf095c620713c1d9f8f43f7))
+* suspend covered dashboard services during full-screen timing ([fdd1f79](https://github.com/simplyRoba/pixoo-firmware/commit/fdd1f79c795d3ca910a28a4c919163bde1e3e688))
+* verify HTTPS servers for weather and artwork ([a5c2282](https://github.com/simplyRoba/pixoo-firmware/commit/a5c2282020e27f40042ce2d0275c79edc9f66dd7))
+
+
+### Code Refactoring
+
+* bind panel through typed app component setter ([c6079ca](https://github.com/simplyRoba/pixoo-firmware/commit/c6079cac65deb2cbaeed1ee3cb32b4ec8fa859d1))
+* share now-playing playback session with replay tests ([fbddb86](https://github.com/simplyRoba/pixoo-firmware/commit/fbddb8674be690f809e2f85f91718060c59557e5))
+
+
+### Documentation
+
+* clarify backup, controls, and dashboard behavior ([f34e84e](https://github.com/simplyRoba/pixoo-firmware/commit/f34e84e29faabe0d54a5c35050246d7e9750a790))
+* correct panel protocol and firmware behavior references ([32aa25c](https://github.com/simplyRoba/pixoo-firmware/commit/32aa25ce0d49eea62b05969183a027cd825e898e))
+* Improve formatting of available dashboards list ([bc7c5c8](https://github.com/simplyRoba/pixoo-firmware/commit/bc7c5c8a0f1be6c3e5b8c51b5e691471af969335))
+
+
+### Dependencies
+
+* bump esphome from 2026.11.0 to 2026.11.2 ([fd91ba0](https://github.com/simplyRoba/pixoo-firmware/commit/fd91ba0e656afa4de3dab849bf72b89600578618))
+
 ## [3.0.1](https://github.com/simplyRoba/pixoo-firmware/compare/v3.0.0...v3.0.1) (2026-11-19)
 
 
