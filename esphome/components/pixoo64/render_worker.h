@@ -58,7 +58,7 @@ class RenderWorker final : public pixoo::SoundPlayer,
     WorkerCommandQueue::Storage commands;
     WorkerButtonQueue::Storage buttons;
     WorkerOutputQueue::Storage outputs;
-    std::array<std::optional<WorkerCommand>, 4> states{};
+    std::array<std::optional<WorkerCommand>, 2> states{};
   };
   static QueueStorage *AllocateQueueStorage_();
   static void TaskEntry_(void *arg);

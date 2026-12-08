@@ -243,6 +243,10 @@ void test_commands_and_backpressure() {
     rejected_light.light = {false, .4f};
     rejected_light.sequence = 41;
     assert(!worker.Submit(std::move(rejected_light)));
+    for (auto kind : {WorkerCommandKind::kSolarEnabled, WorkerCommandKind::kSolarLevels}) {
+      WorkerCommand setting; setting.kind = kind; setting.sequence = 42;
+      assert(!worker.Submit(std::move(setting)));
+    }
     assert(std::chrono::steady_clock::now() - before < 1s);
     unblock(); processed(worker, 39);
     worker.RequestStop(); poll([&] { return worker.IsStopped(); });
@@ -414,6 +418,39 @@ void test_panel_fault_reconciles_admitted_light() {
     assert(entity.remote.on && entity.remote.brightness == .2f);
     assert(entity.saves == 0 && entity.saved.on && entity.saved.brightness == .4f);
     assert(worker.State().solar_enabled);
+    worker.RequestStop();
+  }
+  join_tasks();
+}
+
+void test_solar_settings_keep_user_order() {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  {
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    start_running(worker, {true, .4f}, {true, 1.0f, .2f});
+    uint32_t sequence = 0;
+    auto elevation = [&] {
+      WorkerCommand c; c.kind = WorkerCommandKind::kSolarElevation;
+      c.value = -6.0f; c.sequence = ++sequence; submit(worker, std::move(c));
+      processed(worker, sequence);
+    };
+    auto levels = [&](float night) {
+      WorkerCommand c; c.kind = WorkerCommandKind::kSolarLevels;
+      c.value = 1.0f; c.second_value = night; c.sequence = ++sequence; submit(worker, std::move(c));
+    };
+    auto solar = [&](bool enabled) {
+      WorkerCommand c; c.kind = WorkerCommandKind::kSolarEnabled;
+      c.enabled = enabled; c.sequence = ++sequence; submit(worker, std::move(c));
+    };
+    elevation();
+    assert(worker.State().effective_light.brightness == .2f);
+    block_next(worker, ++sequence);
+    levels(.6f); solar(false); levels(.3f); solar(true);
+    unblock(); processed(worker, sequence);
+    elevation();
+    const auto state = worker.State();
+    assert(state.solar_enabled && state.configured_light.brightness == .6f);
+    assert(state.effective_light.brightness == .3f);
     worker.RequestStop();
   }
   join_tasks();
@@ -1110,6 +1147,7 @@ int main() {
   test_rejected_light_publication_is_reconciled(false);
   test_rejected_light_publication_is_reconciled(true);
   test_panel_fault_reconciles_admitted_light();
+  test_solar_settings_keep_user_order();
   test_solar_power_only_preserves_restored_manual_brightness(false);
   test_solar_power_only_preserves_restored_manual_brightness(true);
   test_final_light_snapshot_without_poll(false);

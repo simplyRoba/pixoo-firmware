@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "esphome/components/binary_sensor/binary_sensor.h"
@@ -191,6 +192,8 @@ class FirmwareAppComponent final : public PollingComponent,
   uint32_t pending_elevation_sequence_{0};
   uint32_t metrics_generation_{0};
   bool pending_solar_{false};
+  bool repair_solar_mode_{false};
+  std::optional<uint32_t> retry_solar_levels_after_;
   bool pending_elevation_{false};
   bool pending_reboot_{false};
   bool pending_factory_reset_{false};

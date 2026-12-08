@@ -129,6 +129,16 @@ void FirmwareAppComponent::update() {
   if (this->stopping_) return;
   const bool worker_stopped = this->worker_->IsStopped();
   this->worker_state_ = this->worker_->State();
+  if (repair_solar_mode_ && (worker_stopped ||
+      !WorkerSequenceBefore(worker_state_.processed_sequence, latest_solar_sequence_))) {
+    repair_solar_mode_ = false;
+    pending_solar_ = true;
+    latest_solar_sequence_ = worker_state_.processed_sequence;
+    this->PublishSolarBrightnessEnabled(worker_state_.solar_enabled);
+  }
+  if (retry_solar_levels_after_ && !worker_stopped && !worker_state_.panel_fault &&
+      !WorkerSequenceBefore(worker_state_.processed_sequence, *retry_solar_levels_after_))
+    this->SolarBrightnessLevelsChanged();
   this->PersistLight_(this->worker_state_.configured_light);
   this->light_sync_.Reconcile(this->worker_state_, worker_stopped,
                               [this](pixoo::LightState state) { this->PublishLight_(state); });
@@ -182,10 +192,12 @@ void FirmwareAppComponent::SetSolarBrightnessEnabled(bool enabled) {
   if (this->publishing_solar_ || !this->started_)
     return;
   WorkerCommand command; command.kind = WorkerCommandKind::kSolarEnabled; command.enabled = enabled;
-  if (Submit_(std::move(command), &this->latest_solar_sequence_)) {
-    pending_solar_ = true;
+  pending_solar_ = true;
+  repair_solar_mode_ = !Submit_(std::move(command), &latest_solar_sequence_);
+  if (repair_solar_mode_)
+    latest_solar_sequence_ = last_admitted_sequence_;
+  else
     this->solar_refresh_requested_ = enabled;
-  }
 }
 
 void FirmwareAppComponent::SolarBrightnessLevelsChanged() {
@@ -194,7 +206,11 @@ void FirmwareAppComponent::SolarBrightnessLevelsChanged() {
   const float day = this->solar_day_brightness_->state / 100.0f;
   const float night = this->solar_night_brightness_->state / 100.0f;
   WorkerCommand command; command.kind = WorkerCommandKind::kSolarLevels;
-  command.value = day; command.second_value = night; Submit_(std::move(command));
+  command.value = day; command.second_value = night;
+  if (Submit_(std::move(command)))
+    retry_solar_levels_after_.reset();
+  else
+    retry_solar_levels_after_ = last_admitted_sequence_;
 }
 
 void FirmwareAppComponent::SolarLocationChanged() {
