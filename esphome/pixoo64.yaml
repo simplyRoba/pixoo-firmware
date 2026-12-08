@@ -171,24 +171,38 @@ api:
         severity: string
         duration: int
         sound: string
+      supports_response: status
       then:
-        - pixoo64.show_notification:
-            id: pixoo_firmware
-            text: !lambda return message;
-            title: !lambda return title;
-            severity: !lambda return severity;
-            duration: !lambda return duration;
-            sound: !lambda return sound;
+        - lambda: id(pixoo_firmware).ShowNotification(message, title, severity, duration, sound, call_id);
+        - if:
+            condition:
+              lambda: return call_id != 0;
+            then:
+              - wait_until:
+                  lambda: return !id(pixoo_firmware).action_requests().Pending(call_id);
+              - api.respond:
+                  success: !lambda return id(pixoo_firmware).action_requests().Accepted(call_id);
+                  error_message: !lambda return id(pixoo_firmware).action_requests().Error(call_id);
+              - lambda: id(pixoo_firmware).action_requests().Release(call_id);
     # Queue a short full-screen reaction over one frozen, blurred base.
     #   reaction: laughing | love | crying | angry | poop | approve |
     #             disapprove | celebrate | thinking | surprised | fire | eyes
     - action: reaction
       variables:
         reaction: string
+      supports_response: status
       then:
-        - pixoo64.show_reaction:
-            id: pixoo_firmware
-            reaction: !lambda return reaction;
+        - lambda: id(pixoo_firmware).ShowReaction(reaction, call_id);
+        - if:
+            condition:
+              lambda: return call_id != 0;
+            then:
+              - wait_until:
+                  lambda: return !id(pixoo_firmware).action_requests().Pending(call_id);
+              - api.respond:
+                  success: !lambda return id(pixoo_firmware).action_requests().Accepted(call_id);
+                  error_message: !lambda return id(pixoo_firmware).action_requests().Error(call_id);
+              - lambda: id(pixoo_firmware).action_requests().Release(call_id);
     - action: clear_overlay_queue
       then:
         - pixoo64.clear_overlay_queue: pixoo_firmware
@@ -206,11 +220,11 @@ api:
               lambda: return call_id != 0;
             then:
               - wait_until:
-                  lambda: return !id(pixoo_firmware).timer_start_requests().Pending(call_id);
+                  lambda: return !id(pixoo_firmware).action_requests().Pending(call_id);
               - api.respond:
-                  success: !lambda return id(pixoo_firmware).timer_start_requests().Started(call_id);
-                  error_message: !lambda return id(pixoo_firmware).timer_start_requests().Error(call_id);
-              - lambda: id(pixoo_firmware).timer_start_requests().Release(call_id);
+                  success: !lambda return id(pixoo_firmware).action_requests().Accepted(call_id);
+                  error_message: !lambda return id(pixoo_firmware).action_requests().TimerError(call_id);
+              - lambda: id(pixoo_firmware).action_requests().Release(call_id);
     - action: timing_pause
       then:
         - pixoo64.timing_pause: pixoo_firmware

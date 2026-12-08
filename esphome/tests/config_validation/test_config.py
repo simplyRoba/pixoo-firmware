@@ -69,6 +69,40 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_actions_generate_optional_status_automations(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
+            cwd=self.fixture, text=True, capture_output=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = (self.fixture / "esphome/.esphome/build/pixoo64/src/main.cpp").read_text()
+        for name, submission, error in (
+            ("notify", "ShowNotification(message, title, severity, duration, sound, call_id)", "Error"),
+            ("reaction", "ShowReaction(reaction, call_id)", "Error"),
+            ("timer_start", "QueueTimerStart(duration_seconds, call_id)", "TimerError"),
+        ):
+            with self.subTest(action=name):
+                strings = re.search(rf'(\w+)\[\] PROGMEM = {{"{name}"[,}}]', generated)
+                self.assertIsNotNone(strings)
+                start = re.search(rf'new\(\w+\) api::UserServiceTrigger<([^\n]+)>\({strings.group(1)},', generated)
+                self.assertIsNotNone(start)
+                self.assertTrue(start.group(1).startswith("api::enums::SUPPORTS_RESPONSE_STATUS"))
+                body = generated[start.end():].split("api::UserServiceTrigger<", 1)[0]
+                for fragment in (
+                    f"pixoo_firmware->{submission};",
+                    "return call_id != 0;",
+                    "return !pixoo_firmware->action_requests().Pending(call_id);",
+                    "return pixoo_firmware->action_requests().Accepted(call_id);",
+                    f"return pixoo_firmware->action_requests().{error}(call_id);",
+                    "pixoo_firmware->action_requests().Release(call_id);",
+                ):
+                    self.assertIn(fragment, body)
+                self.assertRegex(body, r"->add_then_action\(waituntilaction_\w+\);\s+\w+"
+                                       r"->add_then_action\(api_apirespondaction_\w+\);\s+\w+"
+                                       r"->add_then_action\(lambdaaction_\w+\);")
+        self.assertRegex(generated, r"SUPPORTS_RESPONSE_NONE>\(api_action\d+_strings, \d+UL\);\s+"
+                                    r"new\(\w+\) pixoo64::ClearOverlayQueueAction<>")
+
     def test_native_ota_requires_api_encryption_key(self):
         script = """
 from pathlib import Path
@@ -395,17 +429,6 @@ for field in ('options', 'legacy_options'):
             "pixoo_firmware->set_stopwatch_elapsed(", "pixoo_firmware->set_timer_remaining(",
         ):
             self.assertIn(statement, generated)
-        timer = generated.split('{"timer_start", "duration_seconds"}', 1)[1].split(' PROGMEM =', 1)[0]
-        for statement in (
-            "SUPPORTS_RESPONSE_STATUS, int32_t>",
-            "pixoo_firmware->QueueTimerStart(duration_seconds, call_id)",
-            "return !pixoo_firmware->timer_start_requests().Pending(call_id)",
-            "return pixoo_firmware->timer_start_requests().Started(call_id)",
-            "return pixoo_firmware->timer_start_requests().Error(call_id)",
-            "pixoo_firmware->timer_start_requests().Release(call_id)",
-        ):
-            self.assertIn(statement, timer)
-        self.assertRegex(timer, r"add_then_action\(waituntilaction_\w+\);\s*\w+->add_then_action\(api_apirespondaction_\w+\);\s*\w+->add_then_action\(lambdaaction_\w+\)")
         self.assertEqual(generated.count("pixoo_firmware->set_timing_button("), 7)
         visible = re.search(r"pixoo_firmware->set_timing_visible\((\w+)\);", generated)
         self.assertIsNotNone(visible)

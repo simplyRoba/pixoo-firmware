@@ -29,7 +29,11 @@ struct PendingNotificationDeleter {
   }
 };
 
-enum class TimerStartResult : uint8_t { kPending, kStarted, kRejected, kInvalidDuration, kUnavailable };
+enum class ActionResult : uint8_t {
+  kPending, kAccepted, kPanelFault, kInvalidDuration, kUnavailable,
+  kNoReplySlot, kWorkerQueueFull, kDiscarded, kOverlayQueueFull, kTimerFinished,
+  kTextTooLong, kInvalidReaction, kAllocationFailed,
+};
 
 struct WorkerCommand {
   WorkerCommandKind kind{WorkerCommandKind::kDashboard};
@@ -43,9 +47,15 @@ struct WorkerCommand {
   float second_value{0};
   int32_t integer{0};
   // Borrowed until the worker stores a terminal result, including on discard.
-  std::atomic<TimerStartResult> *timer_start_result{nullptr};
+  std::atomic<ActionResult> *reply{nullptr};
   bool enabled{false};
   bool brightness_intent{false};
+
+  void CompleteReply(ActionResult result) {
+    auto *slot = reply;
+    reply = nullptr;
+    if (slot) slot->store(result);
+  }
 };
 
 enum class WorkerOutputKind : uint8_t {

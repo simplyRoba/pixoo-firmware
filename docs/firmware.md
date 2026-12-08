@@ -233,6 +233,8 @@ One base dashboard is active at a time. Notifications and reactions are transien
 - The first queued overlay snapshots light state and may wake an off display. When the last overlay expires or the queue is cleared, the application restores the prior state.
 - Queue timing, wake/restore behavior, and notification sound coordination belong to `FirmwareApp`; pixel composition belongs to `ContentController`.
 
+The native API can request status for `notify`, `reaction`, and `timer_start`. A bounded main-task table shared by these actions reserves one result slot per ESPHome call ID before submitting to the worker. Calls without a response route do not reserve slots or wait. The worker publishes the result of applying the command or discarding it on shutdown. For overlays, success is the queue admission reported by `FirmwareApp`, not command submission, rendering, or panel presentation. Each automation waits on its own call ID and releases the slot after responding; a pending slot cannot be reused. A client timeout or disconnect does not cancel admission.
+
 ### 5.4 External data and microphone work
 
 `OpenMeteoSource` performs HTTP work outside the rendering path and exposes a coherent weather snapshot through `WeatherSource`. Preparation and visibility permit refresh requests. Weather readiness depends on snapshot availability, not clock validity or forecast coverage.

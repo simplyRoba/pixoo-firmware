@@ -31,6 +31,17 @@ bool IsButton(WorkerCommandKind kind) {
   return kind == WorkerCommandKind::kPowerPressed || kind == WorkerCommandKind::kPowerReleased ||
          kind == WorkerCommandKind::kBrightnessPressed || kind == WorkerCommandKind::kBrightnessReleased;
 }
+ActionResult OverlayResult(pixoo::FirmwareApp::OverlayAdmission admission) {
+  using Admission = pixoo::FirmwareApp::OverlayAdmission;
+  switch (admission) {
+    case Admission::kAccepted: return ActionResult::kAccepted;
+    case Admission::kPanelFault: return ActionResult::kPanelFault;
+    case Admission::kQueueFull: return ActionResult::kOverlayQueueFull;
+    case Admission::kTimerFinished: return ActionResult::kTimerFinished;
+    case Admission::kTextTooLong: return ActionResult::kTextTooLong;
+  }
+  return ActionResult::kUnavailable;
+}
 TickType_t WaitTicks(uint32_t ms) {
   const TickType_t ticks = pdMS_TO_TICKS(ms);
   return ticks == 0 ? 1 : ticks;
@@ -92,9 +103,9 @@ bool RenderWorker::Start(pixoo::LightState initial, const std::string &dashboard
   return true;
 }
 
-bool RenderWorker::Submit(WorkerCommand &&command) {
+ActionResult RenderWorker::SubmitWithResult(WorkerCommand &&command) {
   if (startup_.load(std::memory_order_acquire) != 1 ||
-      stop_requested_.load(std::memory_order_acquire) || IsStopped()) return false;
+      stop_requested_.load(std::memory_order_acquire) || IsStopped()) return ActionResult::kUnavailable;
   const int index = StateIndex(command.kind);
   if (index >= 0) {
     std::lock_guard<std::mutex> guard(states_mutex_);
@@ -107,10 +118,10 @@ bool RenderWorker::Submit(WorkerCommand &&command) {
       std::abort();
     }
   } else if (!commands_.TryPush(std::move(command))) {
-    return false;
+    return ActionResult::kWorkerQueueFull;
   }
   Wake_();
-  return true;
+  return ActionResult::kPending;
 }
 
 bool RenderWorker::RequestReboot() {
@@ -270,7 +281,7 @@ void RenderWorker::Run_() {
   }
   WorkerCommand discarded;
   while (queue_storage_ && PopNext_(discarded)) {
-    if (discarded.timer_start_result) discarded.timer_start_result->store(TimerStartResult::kUnavailable);
+    discarded.CompleteReply(ActionResult::kDiscarded);
     discarded = WorkerCommand{};
   }
   if (app_) {
@@ -294,13 +305,17 @@ void RenderWorker::Run_() {
 void RenderWorker::Apply_(WorkerCommand &c) {
   applied_sequence_ = c.sequence;
   const uint32_t t = millis();
-  // TimerStart checks the fault itself and returns the result to its caller.
-  // Reboot and the long-press factory reset remain available on a fault.
-  if (app_->CheckPanelFault(t) && c.kind != WorkerCommandKind::kTimerStart && c.kind != WorkerCommandKind::kReboot &&
-      c.kind != WorkerCommandKind::kPowerPressed && c.kind != WorkerCommandKind::kPowerReleased) {
+  // Reply-capable commands report faults from the application policy. Reboot
+  // and the long-press factory reset also remain available on a fault.
+  if (app_->CheckPanelFault(t) && c.kind != WorkerCommandKind::kTimerStart &&
+      c.kind != WorkerCommandKind::kNotification && c.kind != WorkerCommandKind::kReaction &&
+      c.kind != WorkerCommandKind::kReboot && c.kind != WorkerCommandKind::kPowerPressed &&
+      c.kind != WorkerCommandKind::kPowerReleased) {
     PublishState_(millis());
+    c.CompleteReply(ActionResult::kPanelFault);
     return;
   }
+  ActionResult result = ActionResult::kUnavailable;
   switch (c.kind) {
     case WorkerCommandKind::kDashboard: app_->SelectDashboard(c.dashboard); break;
     case WorkerCommandKind::kLight: app_->SetUserLight(c.light, t, c.brightness_intent); break;
@@ -311,16 +326,24 @@ void RenderWorker::Apply_(WorkerCommand &c) {
     case WorkerCommandKind::kPowerReleased: app_->PowerButtonReleased(c.timestamp_ms, t); break;
     case WorkerCommandKind::kBrightnessPressed: app_->BrightnessButtonPressed(c.timestamp_ms); break;
     case WorkerCommandKind::kBrightnessReleased: app_->BrightnessButtonReleased(c.timestamp_ms, t); break;
-    case WorkerCommandKind::kNotification:
-      if (!c.notification || !app_->Notify(std::move(*c.notification), t)) ESP_LOGW(TAG, "notification rejected");
+    case WorkerCommandKind::kNotification: {
+      pixoo::FirmwareApp::OverlayAdmission admission;
+      if (!c.notification || !app_->Notify(std::move(*c.notification), t, &admission))
+        ESP_LOGW(TAG, "notification rejected");
+      result = c.notification ? OverlayResult(admission) : ActionResult::kAllocationFailed;
       break;
-    case WorkerCommandKind::kReaction: if (!app_->React(c.reaction, t)) ESP_LOGW(TAG, "reaction rejected"); break;
+    }
+    case WorkerCommandKind::kReaction: {
+      pixoo::FirmwareApp::OverlayAdmission admission;
+      if (!app_->React(c.reaction, t, &admission)) ESP_LOGW(TAG, "reaction rejected");
+      result = OverlayResult(admission);
+      break;
+    }
     case WorkerCommandKind::kClearOverlays: app_->ClearOverlayQueue(t); break;
     case WorkerCommandKind::kStopwatchStart: app_->StopwatchStart(t); break;
     case WorkerCommandKind::kTimerStart: {
       const bool started = app_->TimerStart(c.integer, t);
-      if (c.timer_start_result)
-        c.timer_start_result->store(started ? TimerStartResult::kStarted : TimerStartResult::kRejected);
+      result = started ? ActionResult::kAccepted : ActionResult::kPanelFault;
       if (!started) ESP_LOGW(TAG, "timer rejected");
       break;
     }
@@ -332,6 +355,7 @@ void RenderWorker::Apply_(WorkerCommand &c) {
     case WorkerCommandKind::kReboot: app_->Reboot(); break;
   }
   PublishState_(millis());
+  c.CompleteReply(result);
 }
 
 void RenderWorker::PublishState_(uint32_t now_ms) {

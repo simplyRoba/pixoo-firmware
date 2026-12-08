@@ -239,42 +239,30 @@ void FirmwareAppComponent::ShowNotification(const std::string &text,
                                             const std::string &title,
                                             const std::string &severity,
                                             int32_t duration_seconds,
-                                            const std::string &sound) {
-  if (!this->started_)
-    return;
-  if (text.size() > pixoo::kMaximumNotificationTextBytes ||
-      title.size() > pixoo::kMaximumNotificationTextBytes) {
-    ESP_LOGW(TAG, "notification rejected: text or title exceeds %u bytes",
-             static_cast<unsigned>(pixoo::kMaximumNotificationTextBytes));
-    return;
-  }
-  pixoo::NotificationRequest request;
-  request.notification =
-      pixoo::Notification{text, pixoo::ParseSeverity(severity), title};
-  request.requested_duration_ms =
-      pixoo::NotificationDurationMsFromSeconds(duration_seconds);
-  request.has_sound = ParseSound_(sound, &request.sound);
-  void *memory = heap_caps_malloc(sizeof(pixoo::NotificationRequest),
-                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (memory == nullptr) {
-    ESP_LOGW(TAG, "notification rejected: PSRAM allocation failed");
-    return;
-  }
-  WorkerCommand command; command.kind = WorkerCommandKind::kNotification;
-  command.notification.reset(new (memory) pixoo::NotificationRequest(std::move(request)));
-  Submit_(std::move(command));
+                                            const std::string &sound, uint32_t call_id) {
+  if (call_id == 0 && !this->started_) return;
+  const auto result = action_requests_.Queue(call_id, WorkerCommandKind::kNotification,
+      [&](WorkerCommand &command) {
+        if (!this->started_ || this->stopping_) return ActionResult::kUnavailable;
+        pixoo::Sound parsed_sound;
+        const bool has_sound = ParseSound_(sound, &parsed_sound);
+        return PrepareNotification(command, text, title, severity, duration_seconds,
+            has_sound ? &parsed_sound : nullptr,
+            [](size_t size) { return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); });
+      }, [this](WorkerCommand &&command) { return SubmitWithResult_(std::move(command)); });
+  if (result != ActionResult::kPending)
+    ESP_LOGW(TAG, "notification rejected: %s", ActionRequests::ErrorFor(result));
 }
 
-void FirmwareAppComponent::ShowReaction(const std::string &reaction_name) {
-  if (!this->started_)
-    return;
-  const pixoo::Reaction reaction = pixoo::ParseReaction(reaction_name);
-  if (reaction_name != pixoo::ReactionName(reaction)) {
-    ESP_LOGW(TAG, "unknown reaction: %s", reaction_name.c_str());
-    return;
-  }
-  WorkerCommand command; command.kind = WorkerCommandKind::kReaction;
-  command.reaction = reaction; Submit_(std::move(command));
+void FirmwareAppComponent::ShowReaction(const std::string &reaction_name, uint32_t call_id) {
+  if (call_id == 0 && !this->started_) return;
+  const auto result = action_requests_.Queue(call_id, WorkerCommandKind::kReaction,
+      [&](WorkerCommand &command) {
+        if (!this->started_ || this->stopping_) return ActionResult::kUnavailable;
+        return PrepareReaction(command, reaction_name);
+      }, [this](WorkerCommand &&command) { return SubmitWithResult_(std::move(command)); });
+  if (result != ActionResult::kPending)
+    ESP_LOGW(TAG, "reaction rejected: %s", ActionRequests::ErrorFor(result));
 }
 
 void FirmwareAppComponent::BeginFirmwareUpdate() {
@@ -332,8 +320,13 @@ void FirmwareAppComponent::EndFirmwareUpdate() {
 }
 
 void FirmwareAppComponent::QueueTimerStart(int32_t duration_seconds, uint32_t call_id) {
-  timer_start_requests_.Queue(duration_seconds, call_id,
-      [this](WorkerCommand &&command) { return Submit_(std::move(command)); });
+  action_requests_.QueueTimer(duration_seconds, call_id,
+      [this](WorkerCommand &&command) {
+        const auto result = SubmitWithResult_(std::move(command));
+        if (result == ActionResult::kWorkerQueueFull)
+          ESP_LOGW(TAG, "render worker command queue full or unavailable");
+        return result;
+      });
 }
 
 void FirmwareAppComponent::PublishTiming_(uint32_t now_ms, bool force) {
@@ -501,18 +494,24 @@ void FirmwareAppComponent::RefreshSolarElevation_(uint32_t now_ms, bool force) {
 }
 
 bool FirmwareAppComponent::Submit_(WorkerCommand command, uint32_t *sequence) {
-  if (!started_ || stopping_ || !worker_) return false;
+  const auto result = SubmitWithResult_(std::move(command), sequence);
+  if (result != ActionResult::kPending && started_ && !stopping_ && worker_)
+    ESP_LOGW(TAG, "render worker command queue full or unavailable");
+  return result == ActionResult::kPending;
+}
+
+ActionResult FirmwareAppComponent::SubmitWithResult_(WorkerCommand &&command, uint32_t *sequence) {
+  if (!started_ || stopping_ || !worker_) return ActionResult::kUnavailable;
   command.timestamp_ms = millis();
   command.sequence = ++sequence_;
   if (command.sequence == 0) command.sequence = ++sequence_;
   const uint32_t admitted = command.sequence;
-  if (!worker_->Submit(std::move(command))) {
-    ESP_LOGW(TAG, "render worker command queue full or unavailable");
-    return false;
+  const auto result = worker_->SubmitWithResult(std::move(command));
+  if (result == ActionResult::kPending) {
+    last_admitted_sequence_ = admitted;
+    if (sequence != nullptr) *sequence = admitted;
   }
-  last_admitted_sequence_ = admitted;
-  if (sequence != nullptr) *sequence = admitted;
-  return true;
+  return result;
 }
 
 bool FirmwareAppComponent::ReportPanelFault_() {

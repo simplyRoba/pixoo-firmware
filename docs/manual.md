@@ -60,11 +60,13 @@ Home Assistant, other native-API clients, and the [ESPHome updater](#ota-update)
 
 Use `Pixoo64 Panel` for power and brightness (native light flash requests are ignored). Home Assistant also provides `Solar Brightness`, `Day Brightness`, `Night Brightness`, dashboard and timezone selectors, location and weather-refresh settings, a sound switch, and diagnostic sensors.
 
-- **Send a notification:** Call `notify` with `message`, `title`, `severity`, `duration` (whole seconds), and `sound`. An empty `title` gives a one-line banner; otherwise the title appears above the message. Set `severity` to `info`, `success`, `warning`, or `error`. For `sound`, pass an empty string for silence or use `chirp`, `success`, `pling1`, `pling2`, `pling3`, `pling4`, `alarm1`, `alarm2`, or `alarm3`.
+- **Send a notification:** Call `notify` with `message`, `title`, `severity`, `duration` (whole seconds), and `sound`. The message and title can each be up to 256 bytes. An empty `title` gives a one-line banner; otherwise the title appears above the message. Set `severity` to `info`, `success`, `warning`, or `error`. For `sound`, pass an empty string for silence or use `chirp`, `success`, `pling1`, `pling2`, `pling3`, `pling4`, `alarm1`, `alarm2`, or `alarm3`.
 - **Show a reaction:** Call `reaction` with `reaction` set to `laughing`, `love`, `crying`, `angry`, `poop`, `approve`, `disapprove`, `celebrate`, `thinking`, `surprised`, `fire`, or `eyes`. Use `clear_overlay_queue` to clear notifications and reactions.
 - **Use a timer or stopwatch:** Call `timer_start` with `duration_seconds` (an integer from 1 to 5,999), or call `stopwatch_start`. Both use `timing_pause`, `timing_resume`, `timing_stop`, `timing_minimize`, and `timing_show`.
 - **Configure Now Playing:** Call `now_playing_configure` with one `media_player.*` entity as `entity_id` and the Home Assistant base URL as `home_assistant_url`. The display uses this URL for relative artwork links; it cannot infer it from the native API connection. Supply an absolute `http://` or `https://` URL, including any reverse-proxy path prefix but no query, fragment, or embedded credentials. Use `now_playing_clear` to clear these settings. Either action reboots the display on success.
 - **Restart the display:** `reboot` restarts it without clearing saved preferences.
+
+Clients can call `notify` and `reaction` without a response or request status. Success means the display accepted the overlay into its queue, not that it has appeared on screen. If a call times out or disconnects, it may still be accepted; retrying can queue a duplicate. `tools/notify-pixoo.py` requests status, exits nonzero when admission fails or cannot be confirmed, and does not send an overlay to firmware that does not advertise status support. Its `--clear` command sends the request without waiting for confirmation.
 
 ### Now Playing artwork
 

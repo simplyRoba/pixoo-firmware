@@ -260,8 +260,9 @@ class FirmwareApp {
   void ResumeFirmwareUpdate(uint32_t now_ms);
   // Accepted overlays are presented in strict FIFO order. The current overlay
   // counts toward the bounded capacity; a full queue rejects the new tail.
-  bool Notify(NotificationRequest request, uint32_t now_ms);
-  bool React(Reaction reaction, uint32_t now_ms);
+  enum class OverlayAdmission { kAccepted, kPanelFault, kQueueFull, kTimerFinished, kTextTooLong };
+  bool Notify(NotificationRequest request, uint32_t now_ms, OverlayAdmission *admission = nullptr);
+  bool React(Reaction reaction, uint32_t now_ms, OverlayAdmission *admission = nullptr);
   void ClearOverlayQueue(uint32_t now_ms);
   void Reboot();
   void FactoryReset();
@@ -304,7 +305,7 @@ class FirmwareApp {
                                   bool publish_mode, bool publish_light);
   void PublishLight_();
   void PublishSolarBrightnessEnabled_();
-  bool EnqueueOverlay_(OverlayRequest request, uint32_t now_ms);
+  OverlayAdmission EnqueueOverlay_(OverlayRequest request, uint32_t now_ms);
   void PromoteOverlay_();
   bool CancelOverlayQueueWithoutRestore_();
   bool StopOverlaySound_();

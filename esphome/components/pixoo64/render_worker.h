@@ -34,7 +34,8 @@ class RenderWorker final : public pixoo::SoundPlayer,
   RenderWorker &operator=(const RenderWorker &) = delete;
 
   bool Start(pixoo::LightState initial, const std::string &dashboard, pixoo::SolarBrightnessConfig solar);
-  bool Submit(WorkerCommand &&command);
+  bool Submit(WorkerCommand &&command) { return SubmitWithResult(std::move(command)) == ActionResult::kPending; }
+  ActionResult SubmitWithResult(WorkerCommand &&command);
   bool RequestReboot();
   bool RequestFirmwareUpdate(uint32_t ticket);
   void ResumeFirmwareUpdate(uint32_t ticket);

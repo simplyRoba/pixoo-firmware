@@ -147,7 +147,7 @@ def service_request(args: argparse.Namespace) -> tuple[str, dict[str, object]]:
 
 async def send(args: argparse.Namespace) -> None:
     try:
-        from aioesphomeapi import APIClient
+        from aioesphomeapi import APIClient, APIConnectionError
     except ImportError as exc:
         raise SystemExit(
             "notify-pixoo.py requires aioesphomeapi; install the public tool dependencies"
@@ -162,8 +162,28 @@ async def send(args: argparse.Namespace) -> None:
         if target is None:
             available = ", ".join(service.name for service in services)
             raise SystemExit(f"service '{service_name}' not found; available: {available}")
-        await cli.execute_service(target, data)
-        print(f"sent {service_name}")
+        if args.clear:
+            await cli.execute_service(target, data)
+            print(f"sent {service_name}")
+            return
+
+        try:
+            from aioesphomeapi import SupportsResponseType
+        except ImportError as exc:
+            raise SystemExit("upgrade aioesphomeapi to request overlay admission status") from exc
+        if getattr(target, "supports_response", None) != SupportsResponseType.STATUS:
+            raise SystemExit(f"'{service_name}' does not advertise admission status; update the firmware")
+        try:
+            response = await cli.execute_service(target, data, return_response=False)
+        except TimeoutError as exc:
+            raise SystemExit(f"timed out waiting for {service_name} status; admission unknown") from exc
+        if response is None:
+            raise SystemExit(f"no status received for {service_name}; admission unknown")
+        if not response.success:
+            raise SystemExit(f"{service_name} rejected: {response.error_message or 'no reason reported'}")
+        print(f"queued {service_name}")
+    except APIConnectionError as exc:
+        raise SystemExit(f"{service_name} API error: {exc}") from exc
     finally:
         await cli.disconnect()
 

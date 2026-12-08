@@ -18,11 +18,11 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
+#include "action_requests.h"
 #include "firmware_app.h"
 #include "light_entity_sync.h"
 #include "light_state_publication_guard.h"
 #include "render_worker.h"
-#include "timer_start_requests.h"
 
 namespace esphome::pixoo64 {
 
@@ -109,14 +109,14 @@ class FirmwareAppComponent final : public PollingComponent,
   void BrightnessButtonReleased();
   void ShowNotification(const std::string &text, const std::string &title,
                         const std::string &severity, int32_t duration_seconds,
-                        const std::string &sound);
-  void ShowReaction(const std::string &reaction);
+                        const std::string &sound, uint32_t call_id = 0);
+  void ShowReaction(const std::string &reaction, uint32_t call_id = 0);
   void ClearOverlayQueue();
   void BeginFirmwareUpdate();
   void EndFirmwareUpdate();
   void StopwatchStart();
   void QueueTimerStart(int32_t duration_seconds, uint32_t call_id = 0);
-  TimerStartRequests &timer_start_requests() { return timer_start_requests_; }
+  ActionRequests &action_requests() { return action_requests_; }
   void TimingPause();
   void TimingResume();
   void TimingStop();
@@ -154,6 +154,7 @@ class FirmwareAppComponent final : public PollingComponent,
   pixoo::SolarBrightnessConfig ReadSolarBrightness_() const;
   void RefreshSolarElevation_(uint32_t now_ms, bool force);
   bool Submit_(WorkerCommand command, uint32_t *sequence = nullptr);
+  ActionResult SubmitWithResult_(WorkerCommand &&command, uint32_t *sequence = nullptr);
   void DrainOutputs_(bool allow_reboot = true);
   bool ReportPanelFault_();
   void StopWorker_();
@@ -181,7 +182,7 @@ class FirmwareAppComponent final : public PollingComponent,
   sensor::Sensor *late_frames_sensor_{nullptr};
   sensor::Sensor *busy_drops_sensor_{nullptr};
   uint32_t frame_metrics_window_ms_{0};
-  TimerStartRequests timer_start_requests_;
+  ActionRequests action_requests_;
   std::unique_ptr<RenderWorker> worker_;
   WorkerState worker_state_{};
   LightEntitySync light_sync_;

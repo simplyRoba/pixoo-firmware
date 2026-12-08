@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "action_requests.h"
 #include "esp_heap_caps.h"
 #include "esphome/core/hal.h"
 #include "light_entity_sync.h"
@@ -17,7 +18,6 @@
 #include "pixoo64.h"
 #include "render_worker.h"
 #include "snapshot_buffer.h"
-#include "timer_start_requests.h"
 
 using namespace std::chrono_literals;
 using namespace esphome::pixoo64;
@@ -48,6 +48,7 @@ struct Probe {
   std::condition_variable cv;
   bool setup_ok = true;
   bool setup_fault = false;
+  bool initialize_ok = true;
   bool inject_service_fault = false;
   bool busy = false;
   int power_on_calls = 0;
@@ -933,38 +934,129 @@ void test_reboot_control_during_update() {
 void test_timer_start_replies_under_backpressure() {
   Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
   {
-    TimerStartRequests requests;
+    ActionRequests requests;
     Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0); start_running(worker);
     assert(worker.RequestFirmwareUpdate(42));
     poll([&] { return worker.State().update_completed_sequence == 42; });
     uint32_t submissions = 0;
     auto queue = [&](WorkerCommand &&command) {
       command.sequence = ++submissions;
-      return worker.Submit(std::move(command));
+      assert((command.reply == nullptr) == (submissions == 1));
+      return worker.SubmitWithResult(std::move(command));
     };
-    requests.Queue(6000, 100, queue);
-    assert(submissions == 0 && !requests.Pending(100) && !requests.Started(100));
-    assert(std::string(requests.Error(100)).find("5999") != std::string::npos);
+    requests.QueueTimer(6000, 100, queue);
+    assert(submissions == 0 && !requests.Pending(100) && !requests.Accepted(100));
+    assert(std::string(requests.TimerError(100)).find("5999") != std::string::npos);
     requests.Release(100);
 
-    requests.Queue(1, 0, queue);  // Client without a reply route.
+    requests.QueueTimer(1, 0, queue);  // Client without a reply route.
     for (uint32_t id = 1; id < kWorkerCommandCapacity; ++id) {
-      requests.Queue(1, id, queue);
-      assert(requests.Pending(id) && !requests.Started(id));
+      requests.QueueTimer(1, id, queue);
+      assert(requests.Pending(id) && !requests.Accepted(id));
     }
-    requests.Queue(1, 100, queue);  // Room for a reply, but not a command.
+    requests.Release(1);  // A pending slot cannot be reclaimed.
+    auto react = [](WorkerCommand &command) { return PrepareReaction(command, "love"); };
+    requests.Queue(100, WorkerCommandKind::kReaction, react, queue);
     assert(submissions == kWorkerCommandCapacity + 1);
-    requests.Queue(1, 101, queue);  // No reply slot: must not submit the command.
+    assert(std::string(requests.Error(100)) == "Render worker command queue is full");
+    requests.QueueTimer(1, 101, queue);  // No reply slot: must not submit the command.
     assert(submissions == kWorkerCommandCapacity + 1);
-    for (auto id : {100, 101}) {
-      assert(!requests.Pending(id) && !requests.Started(id));
-      assert(std::string(requests.Error(id)) == "Timer start unavailable");
-    }
+    assert(!requests.Pending(101) && !requests.Accepted(101));
+    assert(std::string(requests.TimerError(101)) == "Timer start unavailable");
+    requests.Release(100);
     worker.RequestStop(); poll([&] { return worker.IsStopped(); });
     for (uint32_t id = 1; id < kWorkerCommandCapacity; ++id) {
-      assert(!requests.Pending(id) && !requests.Started(id));
-      assert(std::string(requests.Error(id)) == "Timer start unavailable");
+      assert(!requests.Pending(id) && !requests.Accepted(id));
+      assert(std::string(requests.TimerError(id)) == "Timer start unavailable");
+      assert(std::string(requests.Error(id)) == "Render worker stopped before applying the command");
     }
+    requests.Release(1);
+    requests.Queue(102, WorkerCommandKind::kReaction, react, queue);
+    assert(!requests.Pending(102) && std::string(requests.Error(102)) == "Render worker unavailable");
+  }
+  join_tasks();
+}
+
+void test_overlay_admission_replies() {
+  Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
+  p.initialize_ok = false;  // Admitted overlays cannot reach the panel in this test.
+  {
+    ActionRequests requests;
+    Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
+    assert(worker.Start({false, 0.4f}, "default", {}));
+    assert(worker.RequestFirmwareUpdate(42));
+    poll([&] { return worker.State().update_completed_sequence == 42; });
+    uint32_t sequence = 0;
+    auto submit = [&](WorkerCommand &&command) {
+      command.sequence = ++sequence;
+      if (sequence == 1) assert(command.reply == nullptr);
+      return worker.SubmitWithResult(std::move(command));
+    };
+    auto react = [&](uint32_t id, const std::string &name) {
+      return requests.Queue(id, WorkerCommandKind::kReaction,
+          [&](WorkerCommand &command) { return PrepareReaction(command, name); }, submit);
+    };
+    auto notify = [&](uint32_t id, const std::string &text, const std::string &title, bool fail_allocation = false) {
+      return requests.Queue(id, WorkerCommandKind::kNotification, [&](WorkerCommand &command) {
+        return PrepareNotification(command, text, title, "unknown severity", 0, nullptr,
+            [&](size_t n) { return fail_allocation ? nullptr : std::malloc(n); });
+      }, submit);
+    };
+    assert(react(30, "invalid") == ActionResult::kInvalidReaction);
+    const std::string too_long(pixoo::kMaximumNotificationTextBytes + 1, 'x');
+    assert(notify(31, too_long, "") == ActionResult::kTextTooLong);
+    assert(notify(32, "message", too_long) == ActionResult::kTextTooLong);
+    assert(notify(33, "message", "title", true) == ActionResult::kAllocationFailed);
+    for (uint32_t id = 30; id <= 33; ++id) {
+      assert(!requests.Pending(id) && !requests.Accepted(id));
+      requests.Release(id);
+    }
+    assert(sequence == 0);
+    assert(react(0, "fire") == ActionResult::kPending);
+    assert(!requests.Pending(0) && !requests.Accepted(0));
+    for (uint32_t id = 1; id < pixoo::kOverlayQueueCapacity; ++id) {
+      assert(notify(id, "message", "title") == ActionResult::kPending);
+      assert(requests.Pending(id));
+    }
+    assert(react(17, "love") == ActionResult::kPending);
+    assert(notify(18, "message", "title") == ActionResult::kPending);
+    assert(requests.Pending(17) && requests.Pending(18));
+    worker.ResumeFirmwareUpdate(42);
+    poll([&] { return !requests.Pending(18); });
+    for (uint32_t id = 1; id < pixoo::kOverlayQueueCapacity; ++id) {
+      assert(requests.Accepted(id) && std::string(requests.Error(id)).empty());
+      requests.Release(id);
+    }
+    for (uint32_t id : {17, 18}) {
+      assert(!requests.Accepted(id) && std::string(requests.Error(id)) == "Overlay queue is full");
+      requests.Release(id);
+    }
+    { std::lock_guard<std::mutex> lock(p.mutex); assert(p.overlays == 0 && p.present == 0); }
+    WorkerCommand clear; clear.kind = WorkerCommandKind::kClearOverlays;
+    assert(submit(std::move(clear)) == ActionResult::kPending);
+    assert(react(19, "love") == ActionResult::kPending);
+    poll([&] { return !requests.Pending(19); });
+    assert(requests.Accepted(19));
+    requests.Release(19);
+
+    requests.QueueTimer(1, 20, submit);
+    poll([&] { return !requests.Pending(20); });
+    assert(requests.Accepted(20));
+    requests.Release(20);
+    advance(1100);
+    poll([&] { return worker.State().timing.phase == pixoo::TimingPhase::kFinished; });
+    assert(react(21, "love") == ActionResult::kPending);
+    poll([&] { return !requests.Pending(21); });
+    assert(!requests.Accepted(21) && std::string(requests.Error(21)).find("finished timer") != std::string::npos);
+    requests.Release(21);
+
+    assert(worker.RequestFirmwareUpdate(43));
+    poll([&] { return worker.State().update_completed_sequence == 43; });
+    assert(notify(22, "message", "title") == ActionResult::kPending && requests.Pending(22));
+    worker.RequestStop(); poll([&] { return worker.IsStopped(); });
+    assert(!requests.Pending(22) && !requests.Accepted(22));
+    assert(std::string(requests.Error(22)) == "Render worker stopped before applying the command");
+    requests.Release(22);
   }
   join_tasks();
 }
@@ -972,17 +1064,17 @@ void test_timer_start_replies_under_backpressure() {
 void test_panel_fault_bridge_and_reboot() {
   Probe p; probe = &p; Renderer renderer; p.buffer = renderer.pixels;
   {
+    ActionRequests requests;
     Pixoo64Panel panel; RenderWorker worker(panel, renderer, 0);
     start_running(worker);
-    TimerStartRequests requests;
     uint32_t sequence = 0;
     auto queue = [&](WorkerCommand &&command) {
       command.sequence = ++sequence;
-      return worker.Submit(std::move(command));
+      return worker.SubmitWithResult(std::move(command));
     };
-    requests.Queue(300, 91, queue);
+    requests.QueueTimer(300, 91, queue);
     poll([&] { return !requests.Pending(91); });
-    assert(requests.Started(91) && std::string(requests.Error(91)).empty());
+    assert(requests.Accepted(91) && std::string(requests.TimerError(91)).empty());
     int presents;
     {
       std::lock_guard<std::mutex> lock(p.mutex);
@@ -1005,8 +1097,10 @@ void test_panel_fault_bridge_and_reboot() {
     WorkerCommand light; light.kind = WorkerCommandKind::kLight;
     light.light = {true, 1.0f}; light.sequence = ++sequence;
     submit(worker, std::move(light));
-    requests.Queue(1, 92, queue);
-    assert(requests.Pending(92) && !requests.Started(92));
+    requests.QueueTimer(1, 92, queue);
+    requests.Queue(93, WorkerCommandKind::kReaction,
+        [](WorkerCommand &command) { return PrepareReaction(command, "fire"); }, queue);
+    assert(requests.Pending(92) && requests.Pending(93));
     {
       std::lock_guard<std::mutex> lock(p.mutex);
       p.inject_service_fault = true;
@@ -1019,12 +1113,14 @@ void test_panel_fault_bridge_and_reboot() {
       return out.kind == WorkerOutputKind::kMicrophoneEnabled && !out.flag;
     }));
     worker.ResumeFirmwareUpdate(42);
-    processed(worker, 4);
+    poll([&] { return !requests.Pending(93); });
+    assert(worker.State().processed_sequence == 5);
     assert(worker.State().panel_fault && !worker.State().timing.active());
-    assert(!requests.Pending(92) && !requests.Started(92));
-    assert(std::string(requests.Error(92)).find("panel fault") != std::string::npos);
-    assert(requests.Started(91));  // A later rejection cannot overwrite this call's success.
-    requests.Release(92); requests.Release(91);
+    assert(!requests.Pending(92) && !requests.Accepted(92));
+    assert(std::string(requests.TimerError(92)) == "Timer did not start: panel fault");
+    assert(!requests.Accepted(93) && std::string(requests.Error(93)) == "Panel fault");
+    assert(requests.Accepted(91));  // A later rejection cannot overwrite this call's success.
+    requests.Release(93); requests.Release(92); requests.Release(91);
     outputs.clear(); drain(worker, outputs);
     assert(std::none_of(outputs.begin(), outputs.end(), [](const auto &out) {
       return out.kind == WorkerOutputKind::kMicrophoneEnabled && out.flag;
@@ -1133,7 +1229,7 @@ bool Pixoo64Panel::WorkerSetup() { worker_only(); probe->owner = xTaskGetCurrent
 void Pixoo64Panel::WorkerLoop() { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); if (probe->inject_service_fault) fault_latched_.store(true); ++probe->loops; signal(); }
 void Pixoo64Panel::WorkerShutdown() { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); ++probe->shutdown; signal(); }
 void Pixoo64Panel::SetPower(bool on) { worker_only(); std::lock_guard<std::mutex> lock(probe->mutex); if (on) ++probe->power_on_calls; }
-bool Pixoo64Panel::Initialize() { worker_only(); return true; }
+bool Pixoo64Panel::Initialize() { worker_only(); return probe->initialize_ok; }
 void Pixoo64Panel::SetBrightness(float) { worker_only(); }
 bool Pixoo64Panel::Present(pixoo::FrameView frame, bool force) {
   worker_only(); assert(frame.data == probe->buffer && frame.size == 64);
@@ -1159,7 +1255,7 @@ int main() {
   test_update_drains_queued_play_before_silencing_buzzer(false);
   test_update_drains_queued_play_before_silencing_buzzer(true);
   test_update_silences_buzzer_without_worker();
-  test_timer_start_replies_under_backpressure();
+  test_timer_start_replies_under_backpressure(); test_overlay_admission_replies();
   test_reboot_control_during_update(); test_panel_fault_bridge_and_reboot(); test_start_failure();
   std::cout << "render worker threaded tests passed; sizeof(WorkerCommand)=" << sizeof(WorkerCommand) << "; sizeof(RenderWorker)=" << sizeof(RenderWorker) << "\n";
 }

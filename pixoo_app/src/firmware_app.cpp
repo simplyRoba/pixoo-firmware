@@ -926,34 +926,39 @@ void FirmwareApp::ResumeFirmwareUpdate(uint32_t now_ms) {
   this->ReconcileMicrophone_();
 }
 
-bool FirmwareApp::Notify(NotificationRequest request, uint32_t now_ms) {
-  if (request.notification.text.overflowed() ||
-      request.notification.title.overflowed())
+bool FirmwareApp::Notify(NotificationRequest request, uint32_t now_ms, OverlayAdmission *admission) {
+  if (request.notification.text.overflowed() || request.notification.title.overflowed()) {
+    if (admission) *admission = OverlayAdmission::kTextTooLong;
     return false;
+  }
   OverlayRequest overlay_request;
   overlay_request.overlay.tag = OverlayTag::kNotification;
   overlay_request.overlay.notification = std::move(request.notification);
   overlay_request.requested_duration_ms = request.requested_duration_ms;
   overlay_request.has_sound = request.has_sound;
   overlay_request.sound = request.sound;
-  return this->EnqueueOverlay_(std::move(overlay_request), now_ms);
+  const auto result = this->EnqueueOverlay_(std::move(overlay_request), now_ms);
+  if (admission) *admission = result;
+  return result == OverlayAdmission::kAccepted;
 }
 
-bool FirmwareApp::React(Reaction reaction, uint32_t now_ms) {
+bool FirmwareApp::React(Reaction reaction, uint32_t now_ms, OverlayAdmission *admission) {
   OverlayRequest request;
   request.overlay.tag = OverlayTag::kReaction;
   request.overlay.reaction = reaction;
   request.requested_duration_ms = ReactionVisibleDurationMs(reaction);
   request.has_sound = false;
-  return this->EnqueueOverlay_(std::move(request), now_ms);
+  const auto result = this->EnqueueOverlay_(std::move(request), now_ms);
+  if (admission) *admission = result;
+  return result == OverlayAdmission::kAccepted;
 }
 
-bool FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
-  if (this->CheckPanelFault(now_ms)) return false;
+FirmwareApp::OverlayAdmission FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
+  if (this->CheckPanelFault(now_ms)) return OverlayAdmission::kPanelFault;
   this->AdvanceTiming_(now_ms);
-  if (this->phase_ == Phase::kPanelFault || this->timing_.phase == TimingPhase::kFinished ||
-      this->overlay_queue_size_ == kOverlayQueueCapacity)
-    return false;
+  if (this->phase_ == Phase::kPanelFault) return OverlayAdmission::kPanelFault;
+  if (this->timing_.phase == TimingPhase::kFinished) return OverlayAdmission::kTimerFinished;
+  if (this->overlay_queue_size_ == kOverlayQueueCapacity) return OverlayAdmission::kQueueFull;
 
   const bool first = this->overlay_queue_size_ == 0;
   const size_t tail =
@@ -962,7 +967,7 @@ bool FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
   this->overlay_queue_storage_->slots[tail] = std::move(request);
   ++this->overlay_queue_size_;
   if (!first)
-    return true;
+    return OverlayAdmission::kAccepted;
 
   this->overlay_saved_light_ = this->logical_light_;
   this->ResetCurrentOverlayPresentation_();
@@ -970,14 +975,14 @@ bool FirmwareApp::EnqueueOverlay_(OverlayRequest request, uint32_t now_ms) {
 
   if (!this->logical_light_.on && !this->timing_wake_) {
     this->panel_.SetBrightness(1.0f);
-    if (!this->SetPanelPower_(true, now_ms)) return false;
+    if (!this->SetPanelPower_(true, now_ms)) return OverlayAdmission::kPanelFault;
     this->BeginRepowerWaiting_(now_ms);
   } else if (this->phase_ == Phase::kOff) {
     this->panel_.SetBrightness(this->logical_light_.brightness);
-    if (!this->SetPanelPower_(true, now_ms)) return false;
+    if (!this->SetPanelPower_(true, now_ms)) return OverlayAdmission::kPanelFault;
     this->BeginRepowerWaiting_(now_ms);
   }
-  return true;
+  return OverlayAdmission::kAccepted;
 }
 
 void FirmwareApp::ClearOverlayQueue(uint32_t now_ms) {
