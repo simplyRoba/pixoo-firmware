@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.1.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.0.0...v4.1.0) (2026-12-18)
+
+
+### Features
+
+* add a December Christmas tree and rebalance the weather landscape ([1e6aaf7](https://github.com/simplyRoba/pixoo-firmware/commit/1e6aaf7305bb8b95da62086108cd3377c305cd5a))
+
 ## [4.0.0](https://github.com/simplyRoba/pixoo-firmware/compare/v3.0.1...v4.0.0) (2026-12-08)
 
 
