@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <iterator>
 
 #include "esphome/components/pixoo64_content/aa_draw.h"
 #include "esphome/components/pixoo64_content/blend_canvas.h"
@@ -68,6 +69,7 @@ using content::Blend;
 // dayness, so dawn and dusk pass through a warm, darkening sky rather than
 // switching in one frame.
 struct Scene {
+  bool christmas_tree{false};
   float dayness{0.0f};
   Color sky_top{kNight};
   Color sky_low{kNight};
@@ -79,8 +81,10 @@ struct Scene {
   }
 };
 
-Scene MakeScene(const pixoo::SkyState &sky) {
+Scene MakeScene(const WeatherViewModel &view) {
+  const auto &sky = view.sky;
   Scene s;
+  s.christmas_tree = view.local_month == 12;
   s.dayness = sky.valid ? Clamp01(sky.dayness) : 0.0f;
   // The day gradient warms toward the horizon when the sun is low; morning
   // warms to orange, evening to a deeper red, so dawn and dusk differ.
@@ -772,14 +776,13 @@ int GroundYUnder(int x0, int x1) {
 
 // Landscape furniture. Snow caps and ice highlights derive their rows from the
 // same geometry, so they follow the building up and down the terrain.
-constexpr int kHouseX0 = 50;
-constexpr int kHouseX1 = 56;
-constexpr int kHouseRoofRise = 10;  // peak height above the base row
-// Wall and roof span the same number of rows, so the cottage reads as a
-// building under a roof rather than a roof resting on a plinth.
-constexpr int kHouseWallRows = 5;
-constexpr int kTreeTrunkX = 41;
-constexpr float kTreeCanopyRadius = 4.0f;
+constexpr int kHouseX0 = 48;
+constexpr int kHouseX1 = 58;
+constexpr int kHouseRoofRise = 14;  // peak height above the base row
+constexpr int kHouseWallRows = kHouseRoofRise / 2;
+constexpr int kTreeTrunkX = 39;
+constexpr int kTrunkHeight = 4;
+constexpr float kTreeCanopyRadius = 6.0f;
 
 // Horizontal centre of the cottage, on the pixel grid.
 constexpr float kHouseMidC = (kHouseX0 + kHouseX1) / 2 + 0.5f;
@@ -820,7 +823,7 @@ int HouseBaseY() { return House().base_y; }
 int HouseRoofPeakY() { return House().peak_y; }
 int HouseEaveY() { return House().eave_y; }
 float TreeCanopyCenterX() { return kTreeTrunkX + 0.5f; }
-float TreeCanopyCenterY() { return GroundYAt(kTreeTrunkX) - 6.0f; }
+float TreeCanopyCenterY() { return GroundYAt(kTreeTrunkX) - 9.0f; }
 
 // Half-width of the roof at row y: the triangle's edge grows linearly from the
 // peak down to the eaves. The roof and anything settling on it share this, so
@@ -859,15 +862,127 @@ const Color kMatWall(206, 184, 150);
 const Color kMatRoof(124, 48, 40);
 const Color kMatRoofEave(86, 32, 30);  // tiles deepen toward the eaves
 const Color kMatDoor(96, 62, 40);
-const Color kMatWindow(120, 138, 150);
+const Color kMatWindow(88, 104, 112);
+
+// Fractional half-widths trace three flared tiers. Both the foliage and
+// its snow use the same coverage across the sloping edges.
+constexpr float kFirHalfWidths[] = {
+    0.75f, 1.45f, 2.45f,
+    1.55f, 2.25f, 3.10f, 4.30f,
+    2.60f, 3.30f, 4.20f, 5.25f,
+};
+constexpr int kFirHeight = std::size(kFirHalfWidths);
+int FirTopY() { return GroundYAt(kTreeTrunkX) - kTrunkHeight - kFirHeight; }
+
+float FirCoverage(float half, float distance) {
+  // Project horizontal distance onto the normal of a roughly 45-degree slope.
+  return Clamp01(0.5f + (half - distance) * 0.7071f);
+}
+
+struct Gift {
+  int x;
+  int half_width;
+  int foreground_rows;
+  Color paper;
+  Color ribbon;
+
+  int BaseY() const { return GroundYAt(x) + foreground_rows; }
+  int TopY() const { return BaseY() - 4; }
+  float LidCoverage(int dx) const {
+    return std::abs(dx) == half_width ? 0.72f : 1.0f;
+  }
+};
+const Gift kGifts[] = {
+    {kTreeTrunkX - 5, 2, 1, Color(232, 36, 54), Color(255, 195, 55)},
+    {kTreeTrunkX + 3, 1, 0, Color(45, 114, 236), Color(238, 230, 255)},
+};
+
+// Ground snow meets the foot of a foreground gift, not the hill behind it.
+int SnowGroundYAt(const Scene &scene, int x) {
+  if (scene.christmas_tree) {
+    for (const Gift &gift : kGifts)
+      if (std::abs(x - gift.x) <= gift.half_width)
+        return gift.BaseY();
+  }
+  return GroundYAt(x);
+}
+
+template<typename Shade>
+void DrawChristmasTree(display::Display &d, content::BlendCanvas *canvas,
+                       const Shade &shade, float dayness, uint64_t elapsed_ms) {
+  const int top = FirTopY();
+  for (int row = 0; row < kFirHeight; row++) {
+    const float half = kFirHalfWidths[row];
+    const int reach = static_cast<int>(std::ceil(half));
+    const int y = top + row;
+    // The short row beneath each overhang sits in shadow.
+    const bool shadow = row > 0 && half < kFirHalfWidths[row - 1];
+    const Color needles = shadow ? Color(12, 68, 46) : Color(16, 114, 68);
+    for (int dx = -reach; dx <= reach; dx++) {
+      const int x = kTreeTrunkX + dx;
+      const float nx = dx / (half + 0.5f);
+      const Color lit = shade(needles, x + 0.5f, y + 0.5f, nx,
+                              shadow ? -0.2f : -0.65f);
+      BlendAt(d, canvas, x, y, lit, FirCoverage(half, std::abs(dx)));
+    }
+  }
+
+  for (const Gift &gift : kGifts) {
+    const int lid = gift.TopY();
+    for (int dx = -gift.half_width; dx <= gift.half_width; dx++) {
+      const int x = gift.x + dx;
+      for (int y = lid; y < gift.BaseY(); y++) {
+        const Color mat = dx == 0 || y == lid + 1 ? gift.ribbon : gift.paper;
+        const Color lit = shade(mat, x + 0.5f, y + 0.5f, 0.0f,
+                                y == lid ? -1.0f : -0.45f);
+        BlendAt(d, canvas, x, y, lit, y == lid ? gift.LidCoverage(dx) : 1.0f);
+      }
+    }
+  }
+
+  struct Bulb {
+    int dx, row;
+    Color color;
+  };
+  static const Bulb lights[] = {
+      {0, 1, Color(255, 46, 36)},   {-1, 3, Color(255, 200, 46)},
+      {1, 4, Color(62, 184, 255)},  {2, 6, Color(255, 52, 70)},
+      {-2, 6, Color(79, 159, 255)}, {0, 7, Color(255, 192, 36)},
+      {-3, 10, Color(255, 48, 40)}, {2, 9, Color(255, 206, 54)},
+      {1, 10, Color(72, 180, 255)},
+  };
+  constexpr ParticlePixel bulb_glow[] = {
+      {0, 0, 255}, {-1, 0, 34}, {1, 0, 34}, {0, -1, 34}, {0, 1, 34},
+  };
+  for (const Bulb &bulb : lights) {
+    const uint32_t seed = bulb.row * 16 + bulb.dx;
+    const float phase = pixoo::AnimationPhase(elapsed_ms, 3072u, seed) / 3072.0f;
+    const float twinkle = 1.0f - std::fabs(phase * 2.0f - 1.0f);
+    DrawParticleSprite(d, canvas, kTreeTrunkX + bulb.dx, top + bulb.row,
+                       bulb.color, 0.62f + 0.38f * twinkle, bulb_glow);
+  }
+
+  const int star_y = top - 1;
+  content::FillDiscGlow(d, canvas, {TreeCanopyCenterX(), star_y + 0.5f, 4.5f},
+                        kSunGlow, 0.55f * (1.0f - dayness));
+  constexpr ParticlePixel star[] = {
+      {-1, -2, 36}, {0, -2, 224}, {1, -2, 36},
+      {-2, -1, 155}, {-1, -1, 238}, {0, -1, 255}, {1, -1, 238}, {2, -1, 155},
+      {-2, 0, 42}, {-1, 0, 235}, {1, 0, 235}, {2, 0, 42},
+      {-1, 1, 158}, {0, 1, 48}, {1, 1, 158},
+  };
+  DrawParticleSprite(d, canvas, kTreeTrunkX, star_y, Color(255, 198, 38),
+                     1.0f, star);
+  d.draw_pixel_at(kTreeTrunkX, star_y, kSunCore);
+}
 
 // The horizon landscape: a band of earth with a house and a tree. Each surface
 // has a material color, lit from a light source: an ambient floor plus a
 // directional term for the side facing the light, tinted by the light color.
 // The caller blends the light between the sun and moon by dayness, so the
 // landscape hands over smoothly through twilight.
-void DrawLandscape(display::Display &d, float lx, float ly, Color light,
-                   float strength, float ambient) {
+void DrawLandscape(display::Display &d, const Scene &scene, uint64_t elapsed_ms,
+                   float lx, float ly, Color light, float strength, float ambient) {
   // Curved and sloped silhouettes carry fractional edge pixels, which mix into
   // the frame already drawn behind them rather than replacing it.
   content::BlendCanvas *canvas = content::BlendCanvasOf(d);
@@ -923,33 +1038,34 @@ void DrawLandscape(display::Display &d, float lx, float ly, Color light,
     }
   }
 
-  // Tree: a trunk under a round canopy. The canopy is a sphere, so its normal
-  // is the radial direction from the canopy center.
+  // Both trees stand on the same trunk.
   const int trunk_x = kTreeTrunkX;
   const int trunk_base_y = GroundYAt(trunk_x);
-  for (int y = trunk_base_y - 4; y < trunk_base_y; y++)
+  for (int y = trunk_base_y - kTrunkHeight; y < trunk_base_y; y++)
     d.draw_pixel_at(trunk_x, y,
                     shade(kMatTrunk, trunk_x + 0.5f, y + 0.5f, 0.0f, -1.0f));
-  const float ccx = TreeCanopyCenterX();
-  const float ccy = TreeCanopyCenterY();
-  // The rim is anti-aliased against what is behind it, so the canopy reads as
-  // round rather than as a stepped disc.
-  for (int y = static_cast<int>(std::floor(ccy - kCanopyReach));
-       y <= static_cast<int>(std::ceil(ccy + kCanopyReach)); y++)
-    for (int x = static_cast<int>(std::floor(ccx - kCanopyReach));
-         x <= static_cast<int>(std::ceil(ccx + kCanopyReach)); x++) {
-      const float rx = x + 0.5f - ccx;
-      const float ry = y + 0.5f - ccy;
-      const float rsq = rx * rx + ry * ry;
-      if (rsq > kCanopyReach * kCanopyReach)
-        continue;
-      const float rl = std::sqrt(rsq);
-      const float nx = rl > 0.0f ? rx / rl : 0.0f;
-      const float ny = rl > 0.0f ? ry / rl : 0.0f;
-      BlendAt(d, canvas, x, y,
-                          shade(kMatCanopy, x + 0.5f, y + 0.5f, nx, ny),
-                          CanopyCoverage(rl));
-    }
+  if (scene.christmas_tree) {
+    DrawChristmasTree(d, canvas, shade, scene.dayness, elapsed_ms);
+  } else {
+    // The round canopy is a sphere with radial normals and a soft rim.
+    const float ccx = TreeCanopyCenterX();
+    const float ccy = TreeCanopyCenterY();
+    for (int y = static_cast<int>(std::floor(ccy - kCanopyReach));
+         y <= static_cast<int>(std::ceil(ccy + kCanopyReach)); y++)
+      for (int x = static_cast<int>(std::floor(ccx - kCanopyReach));
+           x <= static_cast<int>(std::ceil(ccx + kCanopyReach)); x++) {
+        const float rx = x + 0.5f - ccx;
+        const float ry = y + 0.5f - ccy;
+        const float rsq = rx * rx + ry * ry;
+        if (rsq > kCanopyReach * kCanopyReach)
+          continue;
+        const float rl = std::sqrt(rsq);
+        const float nx = rl > 0.0f ? rx / rl : 0.0f;
+        const float ny = rl > 0.0f ? ry / rl : 0.0f;
+        BlendAt(d, canvas, x, y, shade(kMatCanopy, x + 0.5f, y + 0.5f, nx, ny),
+                CanopyCoverage(rl));
+      }
+  }
 
   // House: a European cottage. Walls under a pitched roof of the same height,
   // whose eaves overhang the walls on both sides.
@@ -979,19 +1095,23 @@ void DrawLandscape(display::Display &d, float lx, float ly, Color light,
       d.draw_pixel_at(x, y, shade(kMatWall, x + 0.5f, y + 0.5f, nx, ny));
   }
 
-  // A door and a shuttered window, so the facade is a cottage rather than a
-  // blank block. Both are recessed: they face straight out and catch no
-  // direct light, which is what separates them from the wall around them.
+  // The warm interior shows through the window as daylight fades.
   const int door_x = mid + 1;
-  const int door_top = body_top + 1;
-  for (int y = door_top; y < GroundYAt(door_x); y++)
-    d.draw_pixel_at(door_x, y,
-                    shade(kMatDoor, door_x + 0.5f, y + 0.5f, 0.0f, 0.0f));
-  const int window_x = mid - 2;
-  const int window_y = body_top + 1;
-  d.draw_pixel_at(window_x, window_y,
-                  shade(kMatWindow, window_x + 0.5f, window_y + 0.5f, 0.0f,
-                        0.0f));
+  for (int x = door_x; x < door_x + 3; x++) {
+    for (int y = body_top + 1; y < GroundYAt(x); y++) {
+      const bool handle = x == door_x && y == body_top + 3;
+      const Color mat = handle ? Color(218, 164, 72) : kMatDoor;
+      d.draw_pixel_at(x, y, shade(mat, x + 0.5f, y + 0.5f, 0.0f, 0.0f));
+    }
+  }
+  const int window_x = mid - 3;
+  const int window_y = body_top + 2;
+  const Color recessed = shade(kMatWindow, window_x, window_y, 0.0f, 0.0f);
+  const Color glass = Blend(Color(234, 151, 60), recessed, scene.dayness);
+  for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++)
+      d.draw_pixel_at(window_x + dx, window_y + dy, glass);
+
   // Roof: a straight-sided triangle whose half-width grows linearly with each
   // row down from the peak, so the rise is one clean sloped line; each edge
   // pixel is anti-aliased by its coverage of that boundary.
@@ -1396,29 +1516,47 @@ void DrawSnowCover(display::Display &d, const Scene &scene,
       }
     }
 
-    // A shallow cap follows the upper contour of the existing round canopy.
-    // The search is bounded to the canopy's own columns and shares the tree
-    // renderer's coverage function, so the cap has the same soft rim as the
-    // foliage under it without a second geometry table.
-    const float ccx = TreeCanopyCenterX();
-    const float ccy = TreeCanopyCenterY();
-    const int canopy_x0 = static_cast<int>(std::floor(ccx - kCanopyReach));
-    const int canopy_x1 = static_cast<int>(std::ceil(ccx + kCanopyReach));
-    const int canopy_y0 = static_cast<int>(std::floor(ccy - kCanopyReach));
-    const int canopy_y1 = static_cast<int>(std::floor(ccy));
-    for (int x = canopy_x0; x <= canopy_x1; x++) {
-      const float rx = x + 0.5f - ccx;
-      for (int y = canopy_y0; y <= canopy_y1; y++) {
-        const float ry = y + 0.5f - ccy;
-        const float coverage = CanopyCoverage(std::sqrt(rx * rx + ry * ry));
-        if (coverage <= 0.0f)
+    if (scene.christmas_tree) {
+      // Skip the tip under the star and the shaded rows beneath overhangs.
+      for (int row = 1; row < kFirHeight; row++) {
+        const float half = kFirHalfWidths[row];
+        if (half <= kFirHalfWidths[row - 1])
           continue;
-        BlendAt(d, canvas, x, y, snow, coverage * 0.92f * amount);
-        const float below_y = y + 1.5f - ccy;
-        BlendAt(d, canvas, x, y + 1, snow,
-                CanopyCoverage(std::sqrt(rx * rx + below_y * below_y)) *
-                    0.47f * amount);
-        break;
+        const int y = FirTopY() + row;
+        // A one-pixel band between the outer silhouette and its inset.
+        const int reach = static_cast<int>(std::ceil(half));
+        for (int dx = 1; dx <= reach; dx++) {
+          const float rim = FirCoverage(half, dx) - FirCoverage(half - 1.0f, dx);
+          BlendAt(d, canvas, kTreeTrunkX - dx, y, snow, rim * amount);
+          BlendAt(d, canvas, kTreeTrunkX + dx, y, snow, rim * amount);
+        }
+      }
+      for (const Gift &gift : kGifts)
+        for (int dx = -gift.half_width; dx <= gift.half_width; dx++)
+          BlendAt(d, canvas, gift.x + dx, gift.TopY(), snow,
+                  gift.LidCoverage(dx) * 0.55f * amount);
+    } else {
+      // The shallow cap shares the round canopy's soft rim.
+      const float ccx = TreeCanopyCenterX();
+      const float ccy = TreeCanopyCenterY();
+      const int canopy_x0 = static_cast<int>(std::floor(ccx - kCanopyReach));
+      const int canopy_x1 = static_cast<int>(std::ceil(ccx + kCanopyReach));
+      const int canopy_y0 = static_cast<int>(std::floor(ccy - kCanopyReach));
+      const int canopy_y1 = static_cast<int>(std::floor(ccy));
+      for (int x = canopy_x0; x <= canopy_x1; x++) {
+        const float rx = x + 0.5f - ccx;
+        for (int y = canopy_y0; y <= canopy_y1; y++) {
+          const float ry = y + 0.5f - ccy;
+          const float coverage = CanopyCoverage(std::sqrt(rx * rx + ry * ry));
+          if (coverage <= 0.0f)
+            continue;
+          BlendAt(d, canvas, x, y, snow, coverage * 0.92f * amount);
+          const float below_y = y + 1.5f - ccy;
+          BlendAt(d, canvas, x, y + 1, snow,
+                  CanopyCoverage(std::sqrt(rx * rx + below_y * below_y)) *
+                      0.47f * amount);
+          break;
+        }
       }
     }
 
@@ -1428,7 +1566,7 @@ void DrawSnowCover(display::Display &d, const Scene &scene,
     const Color snow_deep = Blend(snow, SnowColor(scene, 0u), 0.34f);
     for (int x = 0; x < pixoo::kWidth; x++) {
       const uint32_t h = Hash(0x4cf5ad43u + static_cast<uint32_t>(x));
-      const int ground_y = GroundYAt(x);
+      const int ground_y = SnowGroundYAt(scene, x);
       BlendAt(d, canvas, x, ground_y - 1, snow,
                           (205u + (h & 31u)) / 255.0f * amount);
       if ((h & 7u) == 0u)
@@ -1446,7 +1584,7 @@ void DrawSnowCover(display::Display &d, const Scene &scene,
     const uint32_t h = Hash(0x4cf5ad43u + static_cast<uint32_t>(x));
     if ((h & 7u) != 0u)
       continue;
-    BlendAt(d, canvas, x, GroundYAt(x) - 1, snow, 0.59f * amount);
+    BlendAt(d, canvas, x, SnowGroundYAt(scene, x) - 1, snow, 0.59f * amount);
   }
 }
 
@@ -1576,7 +1714,7 @@ void LandscapeFace::Tick(const WeatherViewModel &view, uint32_t now_ms) {
 
 void LandscapeFace::Render(display::Display &d, const WeatherViewModel &v,
                                 const WeatherFonts &fonts) const {
-  const Scene scene = MakeScene(v.sky);
+  const Scene scene = MakeScene(v);
   const float dn = scene.dayness;
   const uint64_t effects_ms = this->effect_clock_.elapsed_ms();
   // Every condition trait resolves to a scene quantity, so one scene state is
@@ -1658,7 +1796,7 @@ void LandscapeFace::Render(display::Display &d, const WeatherViewModel &v,
                             Color(186, 205, 244), lightning_level * 0.42f);
   const float strength = celestial_strength + lightning_level * 0.22f;
   const float ambient = Lerp(0.30f, 0.5f, dn) + lightning_level * 0.16f;
-  DrawLandscape(d, lx, ly, light, strength, ambient);
+  DrawLandscape(d, scene, effects_ms, lx, ly, light, strength, ambient);
 
   DrawWorldEffects(d, scene, mix, effects_ms);
   DrawTemperature(d, v, fonts);

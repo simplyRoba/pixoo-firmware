@@ -28,6 +28,37 @@ pixoo64_render_test:
     location:
       latitude: 52.5200
       longitude: 13.4050
+  - id: src_december_day
+    condition: sunny
+    condition_after: rainy
+    condition_after_ms: 100
+    temperature: 5
+    apparent_temperature: 3
+    humidity: 72
+    high: 6
+    low: -2
+    day_epoch: 1639872000  # 2021-12-19 UTC
+    start_hour: 11
+    forecast_temperatures: [5, 4, 3]
+    location:
+      latitude: 52.5200
+      longitude: 13.4050
+  - id: src_december_night
+    condition: sunny
+    condition_after: snowy
+    condition_after_ms: 100
+    night: true
+    temperature: -2
+    apparent_temperature: -4
+    humidity: 87
+    high: 6
+    low: -2
+    day_epoch: 1639872000
+    start_hour: 22
+    forecast_temperatures: [-2, -3, -3]
+    location:
+      latitude: 52.5200
+      longitude: 13.4050
   - id: src_sky_day_moon
     condition: sunny
     temperature: 24
@@ -788,6 +819,24 @@ pixoo64_content:
       fixed_time: 1616421900
       source: src_sky_day
 
+    - platform: weather
+      id: weather_landscape_december_day
+      dashboard_id: weather_landscape_december_day
+      face: landscape
+      font_small: font_5
+      font_big: font_16
+      fixed_time: 1639911600
+      source: src_december_day
+
+    - platform: weather
+      id: weather_landscape_december_night
+      dashboard_id: weather_landscape_december_night
+      face: landscape
+      font_small: font_5
+      font_big: font_16
+      fixed_time: 1639951200
+      source: src_december_night
+
     # Morning: sun low on the left, orange dawn sky.
     - platform: weather
       id: weather_landscape_stale
@@ -1503,6 +1552,23 @@ display:
       - dashboard: weather_landscape_day
         now_ms: 2048
         snapshot: weather_landscape_day_pulse
+      # The same decorated tree in clear weather and after each transition.
+      - dashboard: weather_landscape_december_day
+        now_ms: 0
+        snapshot: weather_landscape_december_day
+      - dashboard: weather_landscape_december_day
+        now_ms: 100
+      - dashboard: weather_landscape_december_day
+        now_ms: 6000
+        snapshot: weather_landscape_december_rain
+      - dashboard: weather_landscape_december_night
+        now_ms: 0
+        snapshot: weather_landscape_december_night
+      - dashboard: weather_landscape_december_night
+        now_ms: 100
+      - dashboard: weather_landscape_december_night
+        now_ms: 6000
+        snapshot: weather_landscape_december_snow
       - dashboard: weather_landscape_day_moon
         now_ms: 0
         snapshot: weather_landscape_day_moon

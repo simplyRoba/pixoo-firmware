@@ -163,6 +163,7 @@ class WeatherModel {
 
   void fill_time_(WeatherViewModel &v, ESPTime now, bool have_time) const {
     if (have_time) {
+      v.local_month = now.month;
       char buf[24];
       now.strftime(buf, sizeof(buf), "%H:%M");
       v.time_text = buf;

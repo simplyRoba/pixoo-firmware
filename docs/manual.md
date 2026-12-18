@@ -110,6 +110,8 @@ Selecting a dashboard that does not use the microphone turns the microphone off 
 
 If Home Assistant disconnects while Now Playing is waiting for new artwork, the displayed track keeps its title and cover, shows an amber warning, and stops advancing its progress bar.
 
+The landscape weather dashboard shows a decorated Christmas tree and gifts throughout December in the panel’s timezone. Snow appears only when the weather calls for it. Without a synchronized clock, the dashboard shows the regular tree.
+
 Weather forecast hours are labeled in the selected panel timezone. If the panel clock has not synchronized, `NO CLOCK` marks the last received conditions and the forecast hours are hidden. If the cached forecast has expired, `STALE` marks those conditions; `NO COVERAGE` means the clock is outside a usable forecast hour but the cache has not expired. Neither state presents old forecast hours as upcoming. Refresh attempts continue while weather is visible.
 
 Timer and stopwatch start as a banner over the selected dashboard. A successful `timer_start` response confirms the timer started, not that its banner has reached the screen. A timeout or disconnect does not cancel the request; check `Timing Mode` and `Timing State` before retrying. Timing Pause, Resume, Stop, Minimize, and Show buttons/actions control the active session. Minimize selects the banner; Show selects the full-screen view. Notifications and reactions temporarily replace the banner. Timer completion opens full-screen and sounds the alarm. Full-screen timing suspends DDP reception and now-playing artwork fetching; the banner does not. `Timing Visible` is on for full-screen timing, not banner mode, independent of panel power or covering notifications.

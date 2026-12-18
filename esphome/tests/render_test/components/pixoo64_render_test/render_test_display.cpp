@@ -532,6 +532,17 @@ bool CheckWeatherTimestamps() {
   model.BuildView(view);
   valid &= view && view->temperature == 23 && view->hours[0].label == "1" &&
            view->hours[1].label == "3" && view->hours[2].label == "4";
+  // December follows local midnight in New York, even with stale weather.
+  constexpr time_t december = 1638334800;  // 2021-12-01 05:00 UTC
+  constexpr time_t january = 1641013200;   // 2022-01-01 05:00 UTC
+  for (const time_t midnight : {december, january}) {
+    model.set_fixed_time(midnight - 1);
+    model.BuildView(view);
+    valid &= view && view->local_month == (midnight == december ? 11 : 12);
+    model.set_fixed_time(midnight);
+    model.BuildView(view);
+    valid &= view && view->local_month == (midnight == december ? 12 : 1);
+  }
   time::set_global_tz(saved_tz);
   std::printf("render test: %s provider timestamps, timezone/DST and stale coverage\n",
               valid ? "ok" : "FAILED");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "esphome/components/display/display.h"
@@ -41,6 +42,7 @@ struct WeatherViewModel {
   bool has_humidity{false};
   float humidity{0.0f};
 
+  uint8_t local_month{0};  // 1–12 in the panel timezone, 0 without a clock
   std::string time_text;  // "14:05"; empty hides the clock
   std::string date_text;  // "Mon 21"; empty hides the date
   const char *coverage_label{nullptr};  // null when weather covers the clock
