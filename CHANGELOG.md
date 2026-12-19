@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.2.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.1.0...v4.2.0) (2026-12-19)
+
+
+### Features
+
+* add Home Assistant as a selectable weather provider ([7a03b1f](https://github.com/simplyRoba/pixoo-firmware/commit/7a03b1f3c2038c4148430192605ade3da867fc56))
+
 ## [4.1.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.0.0...v4.1.0) (2026-12-18)
 
 
