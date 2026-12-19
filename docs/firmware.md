@@ -64,7 +64,7 @@ Coarse interfaces are used at boundaries that have a hardware, framework, or tes
 | `SolarBrightnessStateSink` | `FirmwareApp` | `RenderWorker` | Queue mode publications for the main-task switch adapter. |
 | `SystemPort` | `FirmwareApp` | `RenderWorker` | Request a main-task reboot or preference reset. |
 | `FrameMetricsPort` | `FirmwareApp` | `RenderWorker` | Collect regular-frame preparation and deadline metrics for main-task publication. |
-| `WeatherSource` | weather rendering layer | `OpenMeteoSource` | Non-blocking weather refresh and coherent weather snapshots. |
+| `WeatherSource` | weather rendering layer | `WeatherRouter` | Non-blocking refresh and coherent snapshots from the selected weather provider. |
 | `NowPlayingSource` | now-playing rendering layer | `HomeAssistantMediaSource` | Native-API media metadata, visibility-scoped artwork work, and coherent media/artwork snapshots. |
 
 `ContentController` implements both `RenderPort` and `EqualizerLevelsSink`. The microphone adapter publishes levels to the controller, which forwards them to every configured equalizer dashboard. The microphone is therefore bound to the renderer catalog rather than to one selected face.
@@ -167,7 +167,7 @@ These models do not draw through ESPHome. The concrete dashboard classes under `
 
 `esphome/pixoo64.yaml` selects the ESP32 target, framework, board profile, fonts, services, entities, adapters, and dashboard catalog. The custom component schemas validate references and values before C++ generation.
 
-`FirmwareAppComponent` adapts ESPHome lifecycle and commands. `Pixoo64Panel` implements the panel boundary. `ContentController` is the rendering boundary and owns the configured dashboards. The remaining classes adapt Open-Meteo, Home Assistant media metadata and artwork, RTTTL, I2S microphone capture, and timezone selection.
+`FirmwareAppComponent` adapts ESPHome lifecycle and commands. `Pixoo64Panel` implements the panel boundary. `ContentController` is the rendering boundary and owns the configured dashboards. The remaining classes adapt Open-Meteo, Home Assistant weather, media metadata and artwork, RTTTL, I2S microphone capture, and timezone selection.
 
 ## 4. Lifecycle and scheduling
 
@@ -237,9 +237,11 @@ The native API can request status for `notify`, `reaction`, and `timer_start`. A
 
 ### 5.4 External data and microphone work
 
-`OpenMeteoSource` performs HTTP work outside the rendering path and exposes a coherent weather snapshot through `WeatherSource`. Preparation and visibility permit refresh requests. Weather readiness depends on snapshot availability, not clock validity or forecast coverage.
+`WeatherRouter` forwards preparation and visibility demand and snapshot reads to one `WeatherProvider`. Code generation registers providers in the validated order of the persisted select. The main task deactivates the previous provider and invalidates its cache and in-flight work before publishing the next provider pointer to the renderer. A weather snapshot can present data or a setup or missing-data notice. Neither presentation requires a valid clock or forecast coverage. Both weather dashboards draw notices without advancing the weather face.
 
-Open-Meteo supplies current, hourly, and daily timestamps as Unix seconds. The weather model selects the hourly row whose one-hour interval contains the panel clock's epoch; the observation takes precedence in its own row. The next three elapsed hours bound the forecast columns. The captured panel timezone determines the displayed labels and local calendar month, not forecast selection. A daylight-saving transition can skip or repeat a displayed hour without changing row order. Daily extrema use the API's location-based, fixed-offset 24-hour intervals. Without current coverage the faces label the retained observation and omit hourly columns and daily extrema; see the [manual](manual.md#controls-and-features) for the display states.
+`OpenMeteoSource` starts its HTTP worker on first demand. Open-Meteo supplies current, hourly, and daily timestamps as Unix seconds. The weather model selects the hourly row whose one-hour interval contains the panel clock's epoch; the observation takes precedence in its own row. The next three elapsed hours bound the forecast columns. The captured panel timezone determines the displayed labels and local calendar month, not forecast selection. A daylight-saving transition can skip or repeat a displayed hour without changing row order. Daily extrema use the API's location-based, fixed-offset 24-hour intervals. Without current coverage the faces label the retained observation and omit hourly columns and daily extrema; see the [manual](manual.md#controls-and-features) for the display states.
+
+`HomeAssistantWeatherSource` publishes a setup notice without requesting data when the entity ID is empty or invalid. For a configured entity, it reads the condition and attributes through native-API one-shot requests at the configured refresh interval. If a state request times out without a usable condition and there is no cached observation, it publishes a missing-data notice and continues retrying on demand. It normalizes temperatures to Celsius and publishes current conditions independently of forecasts. The observation window runs from receipt through the refresh interval plus the three-second state timeout. Outside that window a covering hourly row can supply current conditions. Supported hourly and daily `weather.get_forecasts` actions have separate call IDs. Response templates limit the series to 12 hours and two Home Assistant local calendar days, with explicit daily end times across daylight-saving transitions. A disconnect cancels pending actions and retains the time-bounded snapshot; a provider, entity or location change clears it.
 
 `HomeAssistantMediaSource` owns native-API client selection and subscriptions, clock reads, configuration persistence, artwork URL resolution, and asynchronous artwork work. `PlaybackSession` processes the delivered fields, tracks the initial sweep and reconnects, and owns position parsing, metadata publication, and missing-field requests. It publishes metadata and settled status together through the source's synchronized snapshot buffer.
 
@@ -293,7 +295,7 @@ The GPIO is not an ESPHome output. Configured ESPHome LEDC outputs must specify 
 | Build composition | Board/framework, fonts, adapters, dashboard catalog, frame intervals | `esphome/pixoo64.yaml` | Yes |
 | Deployment secrets | Native API/OTA encryption key, fallback-AP password | local `esphome/secrets.yaml` | Yes |
 | Provisioned state | Wi-Fi credentials | ESPHome/NVS | No |
-| Runtime settings | Light state, solar enable and levels, dashboard, timezone, weather location and refresh interval, now-playing entity and Home Assistant base URL, sound enable | persisted entities and adapter preferences | No |
+| Runtime settings | Light state, solar enable and levels, dashboard, timezone, weather provider, entity, location and refresh interval, now-playing entity and Home Assistant base URL, sound enable | persisted entities and adapter preferences | No |
 | Product policy | Lifecycle delays, brightness and solar scheduling, button behavior, overlay queue and restore rules | `pixoo_app` | Yes |
 | Runtime state | Current phase, deadlines, framebuffers, weather cache, DSP windows | application and adapter memory | No |
 
@@ -327,7 +329,7 @@ The architecture keeps most behavior below framework boundaries so each layer ca
 | `pixoo_app` | Native tests for lifecycle and product policy using fake ports. |
 | `pixoo_content` | Native tests for weather, now-playing, DSP, clock, and DDP models; Home Assistant callback replay through `PlaybackSession` and the shared native-API selection and subscription mapping. |
 | ESPHome composition | Configuration tests for schemas, references, and expected invalid wiring. |
-| Host integration | Deterministic render snapshots; now-playing first-frame handoff, configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures; light intent and flash rejection through real ESPHome light callbacks; power toggles, persistence, and rejection reconciliation with simulated publications and preferences. |
+| Host integration | Deterministic render snapshots; weather provider routing, normalization and coverage; now-playing first-frame handoff, configuration, artwork-policy, and bounded JPEG/PNG decoder fixtures; light intent and flash rejection through real ESPHome light callbacks; power toggles, persistence, and rejection reconciliation with simulated publications and preferences. |
 | Hardware adapters | ESP32 target compilation plus behavior on the documented board. |
 
 The commands and snapshot-update procedure are owned by [CONTRIBUTING.md](../CONTRIBUTING.md#required-checks).

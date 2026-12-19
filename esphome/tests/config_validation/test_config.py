@@ -610,9 +610,30 @@ for field in ('options', 'legacy_options'):
             (
                 "weather missing shared gate",
                 "esphome/pixoo64.yaml",
-                "    http_gate: panel_http_gate\n    latitude: location_latitude\n",
-                "    latitude: location_latitude\n",
+                "      http_gate: panel_http_gate\n    home_assistant:\n",
+                "    home_assistant:\n",
                 "'http_gate' is a required option",
+            ),
+            (
+                "weather requires forecast action transport",
+                "esphome/pixoo64.yaml",
+                "  homeassistant_services: true\n",
+                "  homeassistant_services: false\n",
+                "weather requires homeassistant_states and homeassistant_services",
+            ),
+            (
+                "weather dashboard bypasses provider selection",
+                "esphome/pixoo64.yaml",
+                "      source: weather_source\n\n    - platform: clock",
+                "      source: panel_open_meteo\n\n    - platform: clock",
+                "weather dashboards must reference the weather router",
+            ),
+            (
+                "weather provider order",
+                "esphome/config-params.yaml",
+                "options: [Open-Meteo, Home Assistant]",
+                "options: [Home Assistant, Open-Meteo]",
+                "weather provider options must be Open-Meteo, Home Assistant in that order",
             ),
             (
                 "now playing home assistant states",
@@ -624,8 +645,8 @@ for field in ('options', 'legacy_options'):
             (
                 "now playing wrong API reference",
                 "esphome/pixoo64.yaml",
-                "    api_server: panel_api\n",
-                "    api_server: pixoo_firmware\n",
+                "    id: panel_now_playing\n    api_server: panel_api\n",
+                "    id: panel_now_playing\n    api_server: pixoo_firmware\n",
                 "doesn't inherit from api::APIServer",
             ),
             (

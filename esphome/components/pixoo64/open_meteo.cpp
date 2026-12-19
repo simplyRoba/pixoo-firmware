@@ -84,8 +84,6 @@ void OpenMeteoSource::setup() {
     this->mark_failed();
     return;
   }
-  if (!this->impl_->worker.Start())
-    ESP_LOGE(TAG, "failed to start weather worker");
 }
 
 void OpenMeteoSource::on_shutdown() {
@@ -97,12 +95,14 @@ bool OpenMeteoSource::teardown() {
   return this->impl_ == nullptr || this->impl_->worker.IsStopped();
 }
 
-bool OpenMeteoSource::HasData() const {
-  return this->ReadSnapshot().available;
-}
-
-pixoo::WeatherData OpenMeteoSource::Data() const {
-  return this->ReadSnapshot().data;
+void OpenMeteoSource::SetActive(bool active) {
+  this->active_ = active;
+  this->impl_->refresh_demand.store(false);
+  if (!active) {
+    this->impl_->refresh.Invalidate();
+    this->impl_->location_generation.store(this->impl_->refresh.location_generation());
+    this->impl_->result.Clear();
+  }
 }
 
 pixoo::WeatherSnapshot OpenMeteoSource::ReadSnapshot() const {
@@ -206,7 +206,7 @@ void OpenMeteoSource::loop() {
   if (this->impl_->worker.StopRequested())
     return;
   this->ConsumeCompletion_(now);
-  if (!demand || !is_connected())
+  if (!this->active_ || !demand || !is_connected())
     return;
 
   uint32_t generation;
@@ -216,10 +216,7 @@ void OpenMeteoSource::loop() {
   this->impl_->request_generation.store(generation, std::memory_order_release);
   this->impl_->request_latitude.store(latitude, std::memory_order_release);
   this->impl_->request_longitude.store(longitude, std::memory_order_release);
-  if (this->impl_->worker.Wake())
-    return;
-  // Retry task creation if setup ran while resources were temporarily
-  // unavailable. Do not leave the policy with a request that cannot run.
+  // Start lazily: a display using another provider needs no HTTP worker stack.
   if (this->impl_->worker.Start() && this->impl_->worker.Wake())
     return;
   ESP_LOGE(TAG, "failed to start weather worker");

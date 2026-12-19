@@ -25,7 +25,9 @@
 #include "esphome/components/pixoo64_content/blend_canvas.h"
 #include "esphome/core/wake.h"
 #ifdef USE_JSON
+#include "home_assistant_weather_parser.h"
 #include "open_meteo_parser.h"
+#include "weather_router.h"
 #endif
 #include "light_entity_sync_test.h"
 #include "metadata_policy.h"
@@ -351,6 +353,7 @@ bool CheckWeatherSnapshot(font::Font *font) {
       ++snapshot_reads;
       pixoo::WeatherSnapshot snapshot{};
       snapshot.available = available;
+      snapshot.notice = notice;
       snapshot.data.has_temperature = true;
       snapshot.data.temperature = temperature;
       return snapshot;
@@ -358,6 +361,7 @@ bool CheckWeatherSnapshot(font::Font *font) {
     mutable unsigned snapshot_reads{0};
     mutable unsigned legacy_reads{0};
     bool available{true};
+    pixoo::WeatherNotice notice{pixoo::WeatherNotice::kNone};
     float temperature{23};
   } source;
   pixoo64::weather::WeatherModel model;
@@ -445,7 +449,26 @@ bool CheckWeatherSnapshot(font::Font *font) {
   frame_valid &= render(200) && dashboard.HasPresentation() && face.ticks == 3 &&
                  face.draws == 3 && face.tick_temperature == 43 && face.coherent &&
                  source.legacy_reads == 0;
-  controller.HideBaseContent(201);
+  // Clearing an entity must replace the visible weather, not keep animating
+  // the old conditions or enter indefinite loading. Entry uses the same notice.
+  source.available = false;
+  source.notice = pixoo::WeatherNotice::kSetEntity;
+  frame_valid &= render(250) && dashboard.HasPresentation() && face.ticks == 3 &&
+                 face.draws == 3 && !std::equal(loading.begin(), loading.end(), frame.data) &&
+                 std::any_of(frame.data, frame.data + frame.size, [](uint8_t v) { return v != 0; });
+  std::vector<uint8_t> setup(frame.data, frame.data + frame.size);
+  controller.HideBaseContent(251);
+  frame_valid &= !dashboard.HasPresentation() && render(300) && dashboard.HasPresentation() &&
+                 std::equal(setup.begin(), setup.end(), frame.data);
+  source.notice = pixoo::WeatherNotice::kNone;
+  frame_valid &= render(350) && !dashboard.HasPresentation();
+  source.notice = pixoo::WeatherNotice::kNoEntityData;
+  frame_valid &= render(400) && dashboard.HasPresentation() && face.draws == 3 &&
+                 !std::equal(setup.begin(), setup.end(), frame.data);
+  source.notice = pixoo::WeatherNotice::kNone;
+  source.available = true;
+  frame_valid &= render(450) && dashboard.HasPresentation() && face.draws == 4 && face.coherent;
+  controller.HideBaseContent(451);
   frame_valid &= !dashboard.HasPresentation();
   std::printf("render test: %s weather frame view across source and clock changes\n",
               frame_valid ? "ok" : "FAILED");
@@ -453,6 +476,85 @@ bool CheckWeatherSnapshot(font::Font *font) {
 }
 
 #if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
+bool CheckWeatherProviders() {
+  namespace ha = pixoo64::adapters::ha_weather;
+  class Provider final : public pixoo64::adapters::WeatherProvider {
+   public:
+    void SetActive(bool active) override { if (!active) snapshot = {}; }
+    void RequestRefresh() override { ++requests; }
+    pixoo::WeatherSnapshot ReadSnapshot() const override { return snapshot; }
+    pixoo::WeatherSnapshot snapshot{};
+    int requests{0};
+  } meteo, assistant;
+  select::Select provider;
+  provider.traits.set_options({"Open-Meteo", "Home Assistant"});
+  provider.publish_state("Open-Meteo");
+  pixoo64::adapters::WeatherRouter router;
+  router.set_provider(&provider);
+  router.add_source(&meteo);
+  router.add_source(&assistant);
+  router.setup();
+  router.RequestRefresh();
+  meteo.snapshot.available = true;
+  bool valid = router.HasData() && meteo.requests == 1 && assistant.requests == 0;
+  provider.publish_state("Home Assistant");
+  router.RequestRefresh();
+  valid &= !router.HasData() && meteo.requests == 1 && assistant.requests == 1;
+  valid &= ha::ValidEntity("weather.forecast_home") && !ha::ValidEntity("") &&
+           !ha::ValidEntity("sensor.weather") &&
+           !ha::ValidEntity("weather.") && !ha::ValidEntity("weather.foo,weather.bar");
+  ha::Observation state;
+  state.Set(ha::Field::State, "unavailable");
+  valid &= !state.available;
+  state.Set(ha::Field::State, "clear-night");
+  state.Set(ha::Field::Temperature, "32");
+  state.Set(ha::Field::Apparent, "None");
+  state.Set(ha::Field::Humidity, "101");
+  state.Set(ha::Field::Unit, "°F");
+  state.Set(ha::Field::Features, "3");
+  auto &data = assistant.snapshot.data;
+  data.observed_epoch = 1636258500;
+  data.observation_valid_until = 1636260300;
+  state.Apply(data);
+  assistant.snapshot.available = data.valid;
+  pixoo64::weather::WeatherModel model;
+  model.set_source(&router);
+  model.set_fixed_time(data.observed_epoch);
+  std::optional<pixoo64::weather::WeatherViewModel> view;
+  model.BuildView(view);
+  valid &= state.features == 3 && view && view->coverage_label == nullptr &&
+           view->condition == pixoo::WeatherCondition::SUNNY && view->is_night &&
+           view->has_temperature && view->temperature == 0 && !view->has_feels_like &&
+           !view->has_humidity && !view->has_high && !view->hours[0].valid;
+  const auto forecast = [&](bool hourly, const char *payload) {
+    return json::parse_json(reinterpret_cast<const uint8_t *>(payload), std::strlen(payload),
+                            [&](JsonObject root) {
+      ha::ParseForecast(root, hourly, state.unit, data);
+      return true;
+    });
+  };
+  valid &= forecast(true, R"({"response":[[1636261200,50,"rainy",41,97],
+                          [1636261200,99],[1636264800,null],[1636268400,68,"cloudy"]]})");
+  valid &= forecast(false, R"({"response":[[1636257600,68,32,1636347600]]})");
+  model.BuildView(view);
+  valid &= data.hour_count == 2 && view && view->has_high && view->high == 20 &&
+           view->has_low && view->low == 0 && view->hours[0].temperature == 10 &&
+           view->hours[0].condition == pixoo::WeatherCondition::RAINY &&
+           view->hours[1].temperature == 20 && !view->hours[2].valid;
+  model.set_fixed_time(1636261200);
+  model.BuildView(view);
+  valid &= view && view->temperature == 10 && view->has_feels_like && view->feels_like == 5 &&
+           view->has_humidity && view->humidity == 97;
+  data.observation_valid_until = 1636347601;
+  valid &= pixoo::SelectWeatherNow(data, 1636347599).day.has_high &&
+           !pixoo::SelectWeatherNow(data, 1636347600).day.has_high;
+  provider.publish_state("Open-Meteo");
+  valid &= !router.HasData() && !assistant.HasData();
+  std::printf("render test: %s weather provider switches and Home Assistant data\n",
+              valid ? "ok" : "FAILED");
+  return valid;
+}
+
 bool CheckWeatherTimestamps() {
   class Source final : public pixoo::WeatherSource {
    public:
@@ -601,6 +703,7 @@ void RenderTestDisplay::setup() {
     failures += CheckInputCapture() ? 0 : 1;
     failures += CheckWeatherSnapshot(this->notification_font_) ? 0 : 1;
 #if defined(USE_JSON) && defined(USE_TIME_TIMEZONE)
+    failures += CheckWeatherProviders() ? 0 : 1;
     failures += CheckWeatherTimestamps() ? 0 : 1;
 #endif
     std::map<std::string, std::vector<uint8_t>> now_playing_frames;

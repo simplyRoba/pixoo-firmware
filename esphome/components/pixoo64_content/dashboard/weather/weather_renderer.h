@@ -25,6 +25,7 @@ struct WeatherHour {
 // the WeatherModel; this struct is what the renderer consumes, so it can be fed
 // sample data by the host render test.
 struct WeatherViewModel {
+  pixoo::WeatherNotice notice{pixoo::WeatherNotice::kNone};
   WeatherCondition condition{WeatherCondition::UNKNOWN};
   bool is_night{false};
 

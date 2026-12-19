@@ -57,6 +57,8 @@ esphome:
     - ../../components/pixoo64/http_body_policy.h
     - ../../components/pixoo64/weather_fetch_policy.h
     - ../../components/pixoo64/open_meteo_parser.h
+    - ../../components/pixoo64/home_assistant_weather_parser.h
+    - ../../components/pixoo64/weather_router.h
     - ../../components/pixoo64/now_playing_config.h
     - ../../components/pixoo64/now_playing_config.cpp
     - ../../components/pixoo64/light_entity_sync.h
@@ -75,6 +77,7 @@ esphome:
 
 host:
 json:
+select: []
 
 # The host display compiles the light adapter fixtures even in animation-only mode.
 output:

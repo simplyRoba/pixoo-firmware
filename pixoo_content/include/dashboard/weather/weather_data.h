@@ -64,6 +64,7 @@ struct WeatherDayData {
   float high{0.0f};
   bool has_low{false};
   float low{0.0f};
+  int64_t end_epoch{0};  // exclusive; zero denotes a fixed 24-hour interval
 };
 
 // Plain weather data, independent of any data source (Open-Meteo fetch, Home
@@ -72,6 +73,7 @@ struct WeatherDayData {
 struct WeatherData {
   bool valid{false};  // set once a source has populated current conditions
   int64_t observed_epoch{0};  // UTC epoch seconds of the current readings
+  int64_t observation_valid_until{0};  // exclusive UTC epoch seconds; 0 uses hourly coverage
   // Location the snapshot was fetched for; has_location gates any use of it
   // (e.g. deriving sun/moon state). The source owns location, so it travels
   // with the data rather than being read separately downstream.
@@ -92,11 +94,13 @@ struct WeatherData {
   int hour_count{0};
 };
 
+enum class WeatherNotice { kNone, kSetEntity, kNoEntityData };
 enum class WeatherCoverage { kCurrent, kNoClock, kStale, kUncovered };
 
 // A row covers one elapsed hour starting at its timestamp. The observation
-// takes precedence during its own row; otherwise use the covering forecast.
-// Columns are only derived from covered time, never from an expired series.
+// takes precedence during its explicit window, or during its own row if no
+// window is set. Otherwise the covering forecast supplies current conditions.
+// Columns are only derived from covered time.
 struct WeatherNow {
   WeatherCoverage coverage{WeatherCoverage::kNoClock};
   bool use_observation{false};

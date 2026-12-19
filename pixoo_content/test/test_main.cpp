@@ -115,6 +115,85 @@ static void test_select_now_does_not_invent_coverage_without_clock() {
     TEST_ASSERT_FALSE(column.valid);
 }
 
+static void test_select_now_explicit_observation_without_hourly_rows() {
+  WeatherData d{};
+  d.observed_epoch = kWeatherMidnight + 900;
+  d.observation_valid_until = d.observed_epoch + 600;
+  d.days[0] = {kWeatherMidnight, true, 10.0f};
+
+  const auto no_clock = SelectWeatherNow(d, std::nullopt);
+  TEST_ASSERT_TRUE(no_clock.coverage == WeatherCoverage::kNoClock);
+  TEST_ASSERT_FALSE(no_clock.use_observation);
+  TEST_ASSERT_FALSE(no_clock.day.has_high);
+  TEST_ASSERT_TRUE(SelectWeatherNow(d, d.observed_epoch - 1).coverage ==
+                   WeatherCoverage::kUncovered);
+  for (const auto instant : {d.observed_epoch, d.observation_valid_until - 1}) {
+    const auto n = SelectWeatherNow(d, instant);
+    TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+    TEST_ASSERT_TRUE(n.use_observation);
+    TEST_ASSERT_FALSE(n.current.valid);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, n.day.high);
+    for (const auto &column : n.columns)
+      TEST_ASSERT_FALSE(column.valid);
+  }
+  const auto expired = SelectWeatherNow(d, d.observation_valid_until);
+  TEST_ASSERT_TRUE(expired.coverage == WeatherCoverage::kStale);
+  TEST_ASSERT_FALSE(expired.use_observation);
+  TEST_ASSERT_FALSE(expired.day.has_high);
+
+  d.observed_epoch = 0;
+  TEST_ASSERT_TRUE(SelectWeatherNow(d, kWeatherMidnight).coverage ==
+                   WeatherCoverage::kUncovered);
+}
+
+static void test_select_now_explicit_observation_with_future_only_forecast() {
+  auto d = make_series(kWeatherMidnight + kHour, 4);
+  d.observed_epoch = kWeatherMidnight;
+  d.observation_valid_until = d.observed_epoch + 1800;
+  d.hours[1].valid = false;
+  d.hours[3].epoch = kWeatherMidnight + 3 * kHour + 1;
+
+  const auto n = SelectWeatherNow(d, kWeatherMidnight);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_TRUE(n.use_observation);
+  TEST_ASSERT_FALSE(n.current.valid);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight + kHour, n.columns[0].epoch);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight + 3 * kHour, n.columns[1].epoch);
+  TEST_ASSERT_FALSE(n.columns[2].valid);
+  TEST_ASSERT_FALSE(n.day.has_high);
+
+  const auto expired = SelectWeatherNow(d, d.observation_valid_until);
+  TEST_ASSERT_TRUE(expired.coverage == WeatherCoverage::kStale);
+  TEST_ASSERT_FALSE(expired.use_observation);
+  TEST_ASSERT_FALSE(expired.columns[0].valid);
+}
+
+static void test_select_now_explicit_observation_yields_to_covering_forecast() {
+  auto d = make_series(kWeatherMidnight, 4);
+  d.observation_valid_until = d.observed_epoch + 600;
+  d.hours[3].epoch += 60;
+
+  const auto before = SelectWeatherNow(d, d.observed_epoch - 1);
+  TEST_ASSERT_TRUE(before.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_FALSE(before.use_observation);
+
+  const auto n = SelectWeatherNow(d, d.observed_epoch);
+  TEST_ASSERT_TRUE(n.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_TRUE(n.use_observation);
+  TEST_ASSERT_EQUAL_INT64(d.hours[3].epoch, n.columns[2].epoch);
+
+  const auto expired = SelectWeatherNow(d, d.observation_valid_until);
+  TEST_ASSERT_TRUE(expired.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_FALSE(expired.use_observation);
+  TEST_ASSERT_EQUAL_INT64(kWeatherMidnight, expired.current.epoch);
+  TEST_ASSERT_EQUAL_FLOAT(10.0f, expired.current.temperature);
+
+  d.observation_valid_until += kHour;
+  const auto next_hour = SelectWeatherNow(d, kWeatherMidnight + kHour);
+  TEST_ASSERT_TRUE(next_hour.coverage == WeatherCoverage::kCurrent);
+  TEST_ASSERT_TRUE(next_hour.use_observation);
+}
+
 static void test_select_now_hour_absent_from_series() {
   auto d = make_series(kWeatherMidnight, 8);
   d.hours[1].valid = false;
@@ -3312,6 +3391,9 @@ int main(int, char**) {
   RUN_TEST(test_select_now_flags_the_observation_hour);
   RUN_TEST(test_select_now_wraps_past_midnight);
   RUN_TEST(test_select_now_does_not_invent_coverage_without_clock);
+  RUN_TEST(test_select_now_explicit_observation_without_hourly_rows);
+  RUN_TEST(test_select_now_explicit_observation_with_future_only_forecast);
+  RUN_TEST(test_select_now_explicit_observation_yields_to_covering_forecast);
   RUN_TEST(test_select_now_hour_absent_from_series);
   RUN_TEST(test_select_now_truncates_at_series_end);
   RUN_TEST(test_select_now_rejects_expired_coverage_even_at_matching_hour);

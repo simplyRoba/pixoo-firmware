@@ -5,6 +5,7 @@ from esphome.components import (
     api,
     binary_sensor,
     button,
+    text,
     text_sensor,
     esp32,
     http_request,
@@ -61,6 +62,9 @@ CONF_PANEL_SOFT_START_DURATION = "soft_start_duration"
 CONF_PANEL_SOFT_START_PERIOD = "soft_start_period"
 CONF_RENDERER = "renderer"
 CONF_WEATHER = "weather"
+CONF_PROVIDER = "provider"
+CONF_OPEN_METEO = "open_meteo"
+CONF_HOME_ASSISTANT = "home_assistant"
 CONF_NOW_PLAYING = "now_playing"
 CONF_HTTP_GATE = "http_gate"
 CONF_API_SERVER = "api_server"
@@ -152,7 +156,11 @@ SystemPort = pixoo_ns.class_("SystemPort")
 FrameMetricsPort = pixoo_ns.class_("FrameMetricsPort")
 WeatherSource = pixoo_ns.class_("WeatherSource")
 adapters_ns = pixoo64_ns.namespace("adapters")
+WeatherRouter = adapters_ns.class_("WeatherRouter", cg.Component, WeatherSource)
 OpenMeteoSource = adapters_ns.class_("OpenMeteoSource", cg.Component, WeatherSource)
+HomeAssistantWeatherSource = adapters_ns.class_(
+    "HomeAssistantWeatherSource", cg.Component, WeatherSource
+)
 HttpRequestGate = adapters_ns.class_("HttpRequestGate", cg.Component)
 NowPlayingSource = pixoo_ns.namespace("now_playing").class_("NowPlayingSource")
 HomeAssistantMediaSource = adapters_ns.class_(
@@ -355,12 +363,21 @@ SOLAR_BRIGHTNESS_SCHEMA = cv.Schema(
 
 WEATHER_SCHEMA = cv.Schema(
     {
-        cv.Required(CONF_PLATFORM): cv.one_of("open_meteo", lower=True),
-        cv.Required(CONF_ID): cv.declare_id(OpenMeteoSource),
-        cv.Required(http_request.CONF_HTTP_REQUEST_ID): cv.use_id(
-            http_request.HttpRequestComponent
-        ),
-        cv.Required(CONF_HTTP_GATE): cv.use_id(HttpRequestGate),
+        cv.Required(CONF_ID): cv.declare_id(WeatherRouter),
+        cv.Required(CONF_PROVIDER): cv.use_id(select.Select),
+        cv.Required(CONF_OPEN_METEO): cv.Schema({
+            cv.Required(CONF_ID): cv.declare_id(OpenMeteoSource),
+            cv.Required(http_request.CONF_HTTP_REQUEST_ID): cv.use_id(
+                http_request.HttpRequestComponent
+            ),
+            cv.Required(CONF_HTTP_GATE): cv.use_id(HttpRequestGate),
+        }).extend(cv.COMPONENT_SCHEMA),
+        cv.Required(CONF_HOME_ASSISTANT): cv.Schema({
+            cv.Required(CONF_ID): cv.declare_id(HomeAssistantWeatherSource),
+            cv.Required(CONF_API_SERVER): cv.use_id(api.APIServer),
+            cv.Required(CONF_ENTITY_ID): cv.use_id(text.Text),
+            cv.Required(CONF_CLOCK): cv.use_id(time.RealTimeClock),
+        }).extend(cv.COMPONENT_SCHEMA),
         cv.Required(CONF_LATITUDE): cv.use_id(number.Number),
         cv.Required(CONF_LONGITUDE): cv.use_id(number.Number),
         cv.Required(CONF_REFRESH_INTERVAL): cv.use_id(number.Number),
@@ -791,14 +808,35 @@ def validate_now_playing_api(config):
     return config
 
 
+def validate_weather(config):
+    if CONF_WEATHER not in config:
+        return config
+    weather = config[CONF_WEATHER]
+    renderer = _selected_content_renderer(config)
+    if renderer and any(
+        entry[content.CONF_SOURCE] != weather[CONF_ID]
+        for entry in renderer[content.CONF_DASHBOARDS]
+        if entry[content.CONF_PLATFORM] == "weather"
+    ):
+        raise cv.Invalid("weather dashboards must reference the weather router")
+    full = fv.full_config.get()
+    provider = full.get_config_for_path(full.get_path_for_id(weather[CONF_PROVIDER])[:-1])
+    if provider.get(CONF_OPTIONS) != ["Open-Meteo", "Home Assistant"]:
+        raise cv.Invalid("weather provider options must be Open-Meteo, Home Assistant in that order")
+    server = weather[CONF_HOME_ASSISTANT][CONF_API_SERVER]
+    api_config = full.get_config_for_path(full.get_path_for_id(server)[:-1])
+    if not (api_config.get(api.CONF_HOMEASSISTANT_STATES) and
+            api_config.get(api.CONF_HOMEASSISTANT_SERVICES)):
+        raise cv.Invalid("weather requires homeassistant_states and homeassistant_services")
+    return config
+
+
 def validate_shared_http_wiring(config):
-    # Every configured HTTP-backed source names one top-level transport and the
-    # one codegen-owned gate. Either source remains independently optional.
-    sources = [
-        config[name]
-        for name in (CONF_WEATHER, CONF_NOW_PLAYING)
-        if name in config
-    ]
+    sources = []
+    if CONF_WEATHER in config:
+        sources.append(config[CONF_WEATHER][CONF_OPEN_METEO])
+    if CONF_NOW_PLAYING in config:
+        sources.append(config[CONF_NOW_PLAYING])
     if not sources:
         return config
     gate = config[CONF_HTTP_GATE][CONF_ID]
@@ -866,6 +904,7 @@ FINAL_VALIDATE_SCHEMA = cv.All(
     validate_dashboard_select,
     validate_microphone_source,
     validate_now_playing_api,
+    validate_weather,
     validate_shared_http_wiring,
     validate_now_playing_actions,
     validate_button_inputs,
@@ -905,25 +944,30 @@ async def to_code(config):
     )
 
     if CONF_WEATHER in config:
-        cg.add_global(
-            cg.RawStatement('#include "esphome/components/pixoo64/open_meteo.h"')
-        )
-        weather_config = config[CONF_WEATHER]
-        weather = cg.new_Pvariable(weather_config[CONF_ID])
-        await cg.register_component(weather, weather_config)
-        cg.add(
-            weather.set_http_request(
-                await cg.get_variable(weather_config[http_request.CONF_HTTP_REQUEST_ID])
-            )
-        )
-        cg.add(weather.set_http_request_gate(http_gate))
-        cg.add(weather.set_latitude(await cg.get_variable(weather_config[CONF_LATITUDE])))
-        cg.add(weather.set_longitude(await cg.get_variable(weather_config[CONF_LONGITUDE])))
-        cg.add(
-            weather.set_refresh_interval(
-                await cg.get_variable(weather_config[CONF_REFRESH_INTERVAL])
-            )
-        )
+        cg.add_define("USE_PIXOO64_HA_WEATHER")
+        cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES")
+        cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES_JSON")
+        for header in ("open_meteo", "home_assistant_weather"):
+            cg.add_global(cg.RawStatement(f'#include "esphome/components/pixoo64/{header}.h"'))
+        weather = config[CONF_WEATHER]
+        router = cg.new_Pvariable(weather[CONF_ID])
+        await cg.register_component(router, weather)
+        cg.add(router.set_provider(await cg.get_variable(weather[CONF_PROVIDER])))
+        om = weather[CONF_OPEN_METEO]
+        ha = weather[CONF_HOME_ASSISTANT]
+        meteo = cg.new_Pvariable(om[CONF_ID])
+        assistant = cg.new_Pvariable(ha[CONF_ID])
+        for source, settings in ((meteo, om), (assistant, ha)):
+            await cg.register_component(source, settings)
+            cg.add(source.set_latitude(await cg.get_variable(weather[CONF_LATITUDE])))
+            cg.add(source.set_longitude(await cg.get_variable(weather[CONF_LONGITUDE])))
+            cg.add(source.set_refresh_interval(await cg.get_variable(weather[CONF_REFRESH_INTERVAL])))
+            cg.add(router.add_source(source))
+        cg.add(meteo.set_http_request(await cg.get_variable(om[http_request.CONF_HTTP_REQUEST_ID])))
+        cg.add(meteo.set_http_request_gate(http_gate))
+        cg.add(assistant.set_entity(await cg.get_variable(ha[CONF_ENTITY_ID])))
+        cg.add(assistant.set_api_server(await cg.get_variable(ha[CONF_API_SERVER])))
+        cg.add(assistant.set_clock(await cg.get_variable(ha[CONF_CLOCK])))
 
     if CONF_NOW_PLAYING in config:
         cg.add_build_flag("-DUSE_PIXOO64_NOW_PLAYING")

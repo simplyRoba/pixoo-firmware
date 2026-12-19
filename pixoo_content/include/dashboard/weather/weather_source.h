@@ -7,6 +7,9 @@ namespace pixoo {
 struct WeatherSnapshot {
   WeatherData data{};
   bool available{false};
+  WeatherNotice notice{WeatherNotice::kNone};
+
+  bool HasPresentation() const { return available || notice != WeatherNotice::kNone; }
 };
 
 // Abstract weather data source. A consumer (the weather view builder) depends on

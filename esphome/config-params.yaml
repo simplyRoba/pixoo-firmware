@@ -2,6 +2,27 @@
 # read at runtime instead of compiled-in constants, so changing one is a data
 # write, not a reflash. Merged into the device config as a package.
 
+select:
+  - platform: template
+    id: weather_provider
+    name: Weather Provider
+    entity_category: config
+    options: [Open-Meteo, Home Assistant]
+    initial_option: Open-Meteo
+    optimistic: true
+    restore_value: true
+
+text:
+  - platform: template
+    id: weather_entity
+    name: Weather Entity
+    entity_category: config
+    mode: text
+    max_length: 128
+    pattern: '^(weather\.[a-z0-9_]+)?$'
+    optimistic: true
+    restore_value: true
+
 # Location and refresh cadence. Values are the runtime source of truth; the
 # compiled initial_value is only the first-boot seed.
 number:

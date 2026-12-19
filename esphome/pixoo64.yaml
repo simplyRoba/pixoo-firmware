@@ -154,6 +154,7 @@ api:
   id: panel_api
   reboot_timeout: 0s
   homeassistant_states: true
+  homeassistant_services: true
   on_client_connected:
     - lambda: id(panel_now_playing).OnApiClientConnected(client_info);
   encryption:
@@ -309,13 +310,20 @@ pixoo64:
   http_gate:
     id: panel_http_gate
   weather:
-    platform: open_meteo
     id: weather_source
-    http_request_id: panel_http
-    http_gate: panel_http_gate
+    provider: weather_provider
     latitude: location_latitude
     longitude: location_longitude
     refresh_interval: weather_refresh_minutes
+    open_meteo:
+      id: panel_open_meteo
+      http_request_id: panel_http
+      http_gate: panel_http_gate
+    home_assistant:
+      id: panel_ha_weather
+      api_server: panel_api
+      entity_id: weather_entity
+      clock: panel_time
   now_playing:
     id: panel_now_playing
     api_server: panel_api

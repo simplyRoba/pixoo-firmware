@@ -3,7 +3,7 @@
 #include <cstdint>
 
 #include "esphome/core/component.h"
-#include "weather_source.h"
+#include "weather_router.h"
 
 namespace esphome::http_request {
 class HttpRequestComponent;
@@ -27,7 +27,7 @@ class HttpRequestGate;
 // applies refresh policy and publishes accepted WeatherData snapshots. All
 // FreeRTOS state is held behind an opaque impl pointer so this header stays
 // usable in the host render-test build, which has no FreeRTOS.
-class OpenMeteoSource : public Component, public pixoo::WeatherSource {
+class OpenMeteoSource : public Component, public WeatherProvider {
  public:
   OpenMeteoSource();
   ~OpenMeteoSource();
@@ -51,8 +51,7 @@ class OpenMeteoSource : public Component, public pixoo::WeatherSource {
   void set_refresh_interval(number::Number *n) { this->refresh_interval_ = n; }
 
   void RequestRefresh() override;
-  bool HasData() const override;
-  pixoo::WeatherData Data() const override;
+  void SetActive(bool active) override;
   pixoo::WeatherSnapshot ReadSnapshot() const override;
 
  protected:
@@ -77,6 +76,7 @@ class OpenMeteoSource : public Component, public pixoo::WeatherSource {
   number::Number *latitude_{nullptr};
   number::Number *longitude_{nullptr};
   number::Number *refresh_interval_{nullptr};
+  bool active_{false};
   bool location_observed_{false};
   float observed_latitude_{0.0f};
   float observed_longitude_{0.0f};

@@ -27,7 +27,8 @@ It uses ESPHome for networking, provisioning, OTA, and the native API while reta
 - Wi-Fi captive-portal provisioning, ESPHome native API encryption, and [encrypted OTA updates](docs/manual.md#ota-update)
 - Home Assistant controls for panel power/brightness, solar brightness scheduling, timezone, weather location and refresh interval, dashboard selection, and sounds
 - Home Assistant `media_player.*` now-playing dashboard with cover artwork and playback progress
-- Weather, microphone equalizer, and clock dashboards, plus a stopwatch and timer
+- Forecast and landscape dashboards using Open-Meteo or a Home Assistant `weather.*` entity
+- Microphone equalizer and clock dashboards, plus a stopwatch and timer
 - [DDP image-input dashboard](docs/manual.md#controls-and-features)
 - Notifications, animated reactions, buzzer sounds, front-button controls, and diagnostic entities
 

@@ -76,13 +76,22 @@ class WeatherDashboard : public Dashboard {
     if (!this->first_frame_prepared_)
       this->weather_.BuildView(this->view_);
     this->first_frame_prepared_ = false;
-    if (this->face_ != nullptr && this->view_)
+    if (this->face_ != nullptr && this->view_ && this->view_->notice == pixoo::WeatherNotice::kNone)
       this->face_->Tick(*this->view_, now_ms);
   }
 
   void Render(display::Display &display) const override {
-    if (this->face_ != nullptr && this->view_)
-      this->face_->Render(display, *this->view_, this->fonts_);
+    if (!this->view_ || this->face_ == nullptr)
+      return;
+    if (this->view_->notice != pixoo::WeatherNotice::kNone) {
+      display.fill(Color(0, 0, 0));
+      display.print(32, 18, this->fonts_.big, Color(255, 184, 62), display::TextAlign::TOP_CENTER,
+                    this->view_->notice == pixoo::WeatherNotice::kSetEntity ? "SET" : "NO DATA");
+      display.print(32, 38, this->fonts_.small, Color(235, 238, 245), display::TextAlign::TOP_CENTER,
+                    "WEATHER ENTITY");
+      return;
+    }
+    this->face_->Render(display, *this->view_, this->fonts_);
   }
 
  protected:

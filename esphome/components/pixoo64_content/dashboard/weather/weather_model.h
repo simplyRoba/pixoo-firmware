@@ -57,7 +57,7 @@ class WeatherModel {
   bool has_source() const { return this->source_ != nullptr; }
 
   bool available() const {
-    return this->source_ != nullptr && this->source_->ReadSnapshot().available;
+    return this->source_ != nullptr && this->source_->ReadSnapshot().HasPresentation();
   }
 
   void BuildView(std::optional<WeatherViewModel> &view) const {
@@ -65,10 +65,13 @@ class WeatherModel {
     if (this->source_ == nullptr)
       return;
     const auto snapshot = this->source_->ReadSnapshot();
-    if (!snapshot.available)
+    if (!snapshot.HasPresentation())
       return;
 
     auto &v = view.emplace();
+    v.notice = snapshot.notice;
+    if (v.notice != pixoo::WeatherNotice::kNone)
+      return;
     const auto clock = this->time_snapshot_.Get();
     const auto &now = clock.now;
     const bool have_time = now.is_valid();
