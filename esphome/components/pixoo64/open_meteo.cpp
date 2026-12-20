@@ -46,8 +46,9 @@ struct OpenMeteoSource::Impl {
     bool available{false};
   };
 
+  // Keep HTTPS on core 0 with artwork downloads, away from the render task.
   explicit Impl(std::function<void()> job)
-      : worker(std::move(job), 12288, 0, 1, true, "pixoo_weather") {}
+      : worker(std::move(job), 12288, 0, 0, true, "pixoo_weather") {}
   async::AsyncWorker worker;
   pixoo::WeatherRefreshPolicy refresh;
   async::SnapshotBuffer<TaggedWeatherData> result;
