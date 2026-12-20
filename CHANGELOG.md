@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.2.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.1.0...v4.2.0) (2026-12-20)
+
+
+### Features
+
+* add Home Assistant as a selectable weather provider ([7a03b1f](https://github.com/simplyRoba/pixoo-firmware/commit/7a03b1f3c2038c4148430192605ade3da867fc56))
+
+
+### Bug Fixes
+
+* avoid Now Playing frame stalls during artwork changes ([c512583](https://github.com/simplyRoba/pixoo-firmware/commit/c512583414fe9c1dfe607db80db928d39c147674))
+* keep Open-Meteo refreshes off the render core ([e9050bd](https://github.com/simplyRoba/pixoo-firmware/commit/e9050bda8d86f6cd46ca4883b9e2928295e4b50b))
+
 ## [4.1.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.0.0...v4.1.0) (2026-12-18)
 
 
