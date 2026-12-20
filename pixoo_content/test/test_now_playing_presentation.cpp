@@ -14,12 +14,17 @@ struct Artwork final : NowPlayingPresentationArtwork {
   uint64_t slots[2]{};
   uint64_t content{1};
   bool success{true};
+  bool placeholder_ready{true};
   int copies{0};
   int placeholders{0};
-  ArtworkAverage PreparePlaceholder(int8_t slot, uint64_t key) override {
+  int8_t placeholder_slot{-1};
+  bool PreparePlaceholder(int8_t slot, uint64_t key, ArtworkAverage &average) override {
     ++placeholders;
+    placeholder_slot = slot;
+    if (!placeholder_ready) return false;
     slots[slot] = key;
-    return {11, 22, 33};
+    average = {11, 22, 33};
+    return true;
   }
   bool CopyArtwork(int8_t slot, uint64_t, uint32_t, ArtworkAverage &average) override {
     ++copies;
@@ -36,6 +41,7 @@ static NowPlayingData Data(uint64_t id = 1, const char *title = "A") {
   d.source_state = NowPlayingSourceState::kReady;
   d.playback_state = PlaybackState::kPlaying;
   d.media_identity = id;
+  d.media_generation = static_cast<uint32_t>(id);
   d.artwork_known = true;
   d.has_artwork_identity = true;
   d.artwork_identity = id;
@@ -50,6 +56,13 @@ static NowPlayingData ArtistData(uint64_t id, const char *title, const char *art
   d.artist.size = std::strlen(artist);
   TEST_ASSERT_TRUE(d.artist.size < sizeof(d.artist.bytes));
   std::memcpy(d.artist.bytes, artist, d.artist.size + 1);
+  return d;
+}
+static NowPlayingData Absent(uint64_t id, const char *title, const char *artist) {
+  auto d = ArtistData(id, title, artist);
+  d.has_artwork_identity = false;
+  d.artwork_identity = 0;
+  d.artwork_availability = ArtworkAvailability::kNone;
   return d;
 }
 static void Artist(const Model &m, const char *artist) {
@@ -79,12 +92,15 @@ static void test_presentation_direct_ready_and_pending() {
   TEST_ASSERT_EQUAL_UINT8(66, m.Front().average_blue);
   const auto front = m.FrontIndex();
   d = ArtistData(2, "B", "Artist B"); d.artwork_availability = ArtworkAvailability::kPending;
-  m.Update(d, 5000, a);
-  IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
-  FrontArtwork(m, front, 1, 1);
-  TEST_ASSERT_EQUAL_INT(front, m.FrontIndex());
-  TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
-  TEST_ASSERT_EQUAL_INT(1, a.copies);
+  for (uint32_t tick : {5000u, 7501u}) {
+    m.Update(d, tick, a);
+    IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+    FrontArtwork(m, front, 1, 1);
+    TEST_ASSERT_EQUAL_INT(front, m.FrontIndex());
+    TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
+    TEST_ASSERT_EQUAL_INT(1, a.copies);
+    TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+  }
 }
 static void test_presentation_disconnect_with_pending_replacement() {
   Model m; Artwork a;
@@ -347,13 +363,120 @@ static void test_presentation_unknown_artwork_retains_track_until_resolved_absen
   Title(m, "B"); Artist(m, "Artist B");
   TEST_ASSERT_EQUAL_INT(1, a.placeholders);
 }
+static void test_presentation_absence_grace_wraps_and_retries_placeholder() {
+  Model m; Artwork a;
+  const uint32_t start = UINT32_MAX - 200;
+  m.Update(ArtistData(1, "A", "Artist A"), start - 1, a);
+  const int front = m.FrontIndex();
+  auto d = Absent(2, "B", "Artist B");
+  d.has_duration = d.has_position = true;
+  d.duration_ms = 60000;
+  a.placeholder_ready = false;
+  for (uint32_t elapsed : {0u, 500u, 1500u, 1999u}) {
+    d.position_ms = elapsed;
+    if (elapsed == 1500u) d.media_identity = 999;  // Late duration enriches the fallback key.
+    d.publication_time_ms = start + elapsed - 100;
+    ++d.publication_revision;
+    m.Update(d, start + elapsed, a);
+    IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+    FrontArtwork(m, front, 1, 1);
+    TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+  }
+  for (uint32_t elapsed : {2000u, 2010u}) {
+    m.Update(d, start + elapsed, a);
+    TEST_ASSERT_EQUAL_INT(elapsed == 2000u ? 1 : 2, a.placeholders);
+    TEST_ASSERT_EQUAL_INT(1 - front, a.placeholder_slot);
+    IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+    FrontArtwork(m, front, 1, 1);
+    TEST_ASSERT_EQUAL_UINT64(1, a.slots[front]);
+    TEST_ASSERT_EQUAL_UINT64(0, a.slots[1 - front]);
+  }
+  a.placeholder_ready = true;
+  m.Update(d, start + 2020, a);
+  IsKind(m, Kind::kIdentityPlaceholder); Title(m, "A");
+  TEST_ASSERT_EQUAL_INT(3, a.placeholders);
+  FrontArtwork(m, front, 1, 1);
+  TEST_ASSERT_EQUAL_UINT64(1, a.slots[front]);
+  m.Update(d, start + 2620, a);
+  IsKind(m, Kind::kNone); Title(m, "B"); Artist(m, "Artist B");
+  TEST_ASSERT_EQUAL_INT(1 - front, m.FrontIndex());
+  TEST_ASSERT_TRUE(m.Front().kind == Model::BufferKind::kPlaceholder);
+  TEST_ASSERT_EQUAL_UINT8(11, m.Front().average_red);
+  TEST_ASSERT_EQUAL_UINT64(m.Front().visual_key, a.slots[m.FrontIndex()]);
+}
+static void test_presentation_picture_removed_before_track_id() {
+  Model m; Artwork a;
+  m.Update(ArtistData(1, "A", "Artist A"), 0, a);
+  const int front = m.FrontIndex();
+  m.Update(Absent(1, "A", "Artist A"), 8000, a);
+  m.Update(Absent(2, "B", "Artist B"), 8500, a);
+  m.Update(Absent(2, "B", "Artist B"), 10001, a);
+  Title(m, "A"); FrontArtwork(m, front, 1, 1);
+  a.content = 2;
+  m.Update(ArtistData(2, "B", "Artist B"), 10100, a);
+  IsKind(m, Kind::kArtwork);
+  TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+}
+static void test_presentation_new_replacement_rearms_absence_grace() {
+  for (bool pending : {false, true}) {
+    Model m; Artwork a;
+    m.Update(ArtistData(1, "A", "Artist A"), 0, a);
+    const int front = m.FrontIndex();
+    m.Update(Absent(2, "B", "Artist B"), 100, a);
+    auto c = pending ? ArtistData(3, "C", "Artist C") : Absent(3, "C", "Artist C");
+    c.artwork_known = pending;
+    if (pending) c.artwork_availability = ArtworkAvailability::kPending;
+    m.Update(c, 1000, a);
+    c = Absent(3, "C", "Artist C");
+    for (uint32_t tick : {1800u, 2100u, 2999u}) {
+      m.Update(c, tick, a);
+      IsKind(m, Kind::kNone); Title(m, "A"); Artist(m, "Artist A");
+      FrontArtwork(m, front, 1, 1);
+      TEST_ASSERT_EQUAL_INT(0, a.placeholders);
+    }
+    m.Update(c, 3000, a); IsKind(m, Kind::kIdentityPlaceholder);
+    m.Update(c, 3600, a); IsKind(m, Kind::kNone);
+    Title(m, "C"); Artist(m, "Artist C");
+    TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+  }
+}
+static void test_presentation_late_placeholder_does_not_override_ready_cover() {
+  Model m; Artwork a;
+  m.Update(ArtistData(1, "A", "Artist A"), 0, a);
+  const int front = m.FrontIndex();
+  auto b = Absent(2, "B", "Artist B");
+  m.Update(b, 100, a);
+  a.placeholder_ready = false;
+  m.Update(b, 2100, a);
+  IsKind(m, Kind::kNone); Title(m, "A");
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+
+  b = ArtistData(2, "B", "Artist B");
+  a.content = 2;
+  m.Update(b, 2110, a);
+  IsKind(m, Kind::kArtwork); Title(m, "A");
+  a.placeholder_ready = true;
+  m.Update(b, 2120, a); IsKind(m, Kind::kArtwork);
+  m.Update(b, 2810, a); IsKind(m, Kind::kNone);
+  m.Update(b, 4000, a); IsKind(m, Kind::kNone);
+  Title(m, "B"); Artist(m, "Artist B");
+  FrontArtwork(m, 1 - front, 2, 1);
+  TEST_ASSERT_EQUAL_UINT64(2, a.slots[m.FrontIndex()]);
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+}
 static void test_presentation_status_does_not_wait_for_artwork() {
   Model m; Artwork a; auto d = Data();
   m.Update(d, 0, a);
+  const int front = m.FrontIndex();
   // Idle can arrive before the source has cleared or invalidated the old cover.
   d.playback_state = PlaybackState::kIdle;
   d.artwork_known = false;
   a.success = false;
+  a.placeholder_ready = false;
+  m.Update(d, 90, a); IsKind(m, Kind::kNone);
+  TEST_ASSERT_EQUAL_INT(1, a.placeholders);
+  FrontArtwork(m, front, 1, 1);
+  a.placeholder_ready = true;
   m.Update(d, 100, a); IsKind(m, Kind::kIdentityPlaceholder);
   m.Update(d, 700, a);
   TEST_ASSERT_TRUE(m.Displayed().playback_state == PlaybackState::kIdle);
@@ -371,6 +494,8 @@ static void test_presentation_placeholder_to_ready() {
   d.artwork_availability = ArtworkAvailability::kReady;
   m.Update(d, 50, a); IsKind(m, Kind::kArtwork);
   m.Update(d, 750, a); TEST_ASSERT_EQUAL_UINT64(1, m.Front().artwork_identity);
+  d = Data(2, "B"); d.artwork_availability = ArtworkAvailability::kFailed;
+  m.Update(d, 760, a); IsKind(m, Kind::kIdentityPlaceholder);
 }
 static void test_presentation_interrupt_restores_coherence() {
   Model m; Artwork a; m.Update(ArtistData(1, "A", "Artist A"), 0, a);
@@ -556,10 +681,17 @@ static void test_presentation_prepare_requires_matching_pixels_or_resolved_fallb
   data = Data(2, "B");
   data.has_artwork_identity = false;
   data.artwork_availability = ArtworkAvailability::kNone;
-  TEST_ASSERT_TRUE(m.PrepareInitial(data, 20, a));
+  a.placeholder_ready = false;
+  TEST_ASSERT_FALSE(m.PrepareInitial(data, 20, a));
+  TEST_ASSERT_FALSE(m.Initialized());
+  m.Update(data, 30, a);
+  TEST_ASSERT_FALSE(m.Initialized());
+  TEST_ASSERT_EQUAL_INT(3, a.placeholders);
+  a.placeholder_ready = true;
+  TEST_ASSERT_TRUE(m.PrepareInitial(data, 40, a));
   Title(m, "B");
   TEST_ASSERT_EQUAL_INT(1, a.copies);
-  TEST_ASSERT_EQUAL_INT(2, a.placeholders);
+  TEST_ASSERT_EQUAL_INT(4, a.placeholders);
 }
 static void test_presentation_bounded_value_state() {
   static_assert(std::is_trivially_destructible<Model>::value, "model owns only value state");
@@ -578,6 +710,10 @@ void RunNowPlayingPresentationTests() {
   RUN_TEST(test_presentation_copy_failure_and_recovery);
   RUN_TEST(test_presentation_retains_track_when_ready_artwork_copy_misses);
   RUN_TEST(test_presentation_unknown_artwork_retains_track_until_resolved_absence);
+  RUN_TEST(test_presentation_absence_grace_wraps_and_retries_placeholder);
+  RUN_TEST(test_presentation_picture_removed_before_track_id);
+  RUN_TEST(test_presentation_new_replacement_rearms_absence_grace);
+  RUN_TEST(test_presentation_late_placeholder_does_not_override_ready_cover);
   RUN_TEST(test_presentation_status_does_not_wait_for_artwork);
   RUN_TEST(test_presentation_placeholder_to_ready);
   RUN_TEST(test_presentation_interrupt_restores_coherence);

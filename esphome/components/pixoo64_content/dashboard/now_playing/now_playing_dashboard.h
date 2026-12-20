@@ -5,6 +5,7 @@
 
 #include "dashboard/dashboard.h"
 #include "esphome/components/font/font.h"
+#include "esphome/core/helpers.h"
 #include "now_playing_art.h"
 #include "now_playing_source.h"
 #include "now_playing_presentation.h"
@@ -16,6 +17,7 @@ class NowPlayingDashboard final : public Dashboard {
   void set_source(pixoo::now_playing::NowPlayingSource *source) { source_ = source; }
   void set_font(font::Font *font) { font_ = font; }
   bool available() const override { return source_ != nullptr && font_ != nullptr; }
+  void CaptureInputs() override;
   void Prepare(uint32_t now_ms) override;
   void CancelPreparation(uint32_t now_ms) override;
   PreparationState GetPreparationState() const override;
@@ -59,6 +61,9 @@ class NowPlayingDashboard final : public Dashboard {
   pixoo::now_playing::NowPlayingSource *source_{nullptr};
   font::Font *font_{nullptr};
   pixoo::now_playing::NowPlayingPresentation presentation_{};
+  using PlaceholderAllocator = RAMAllocator<pixoo::now_playing::PlaceholderJob>;
+  RAMUniquePtr<pixoo::now_playing::PlaceholderJob> placeholder_ =
+      PlaceholderAllocator(PlaceholderAllocator::ALLOC_EXTERNAL).make_unique();
   uint8_t title_mask_[kTextMaskPixels]{};
   uint8_t artist_mask_[kTextMaskPixels]{};
   uint32_t current_ms_{0};

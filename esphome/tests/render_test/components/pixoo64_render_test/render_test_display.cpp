@@ -42,6 +42,12 @@
 namespace esphome::pixoo64_render_test {
 namespace {
 
+// Run the main-task slices between render ticks without advancing the fixture clock.
+void FinishPlaceholder(pixoo64::dashboard::NowPlayingDashboard &dashboard) {
+  for (size_t i = 0; i < pixoo::now_playing::kArtworkHeight / 2; ++i)
+    dashboard.CaptureInputs();
+}
+
 std::vector<uint8_t> ReadFile(const std::string &path) {
   std::ifstream in(path, std::ios::binary);
   return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
@@ -2631,8 +2637,12 @@ void RenderTestDisplay::setup() {
     // "I Love you" occupies exactly the reported 60px width only when the
     // first glyph's separate 2px x offset is omitted. Its full advance is 62px,
     // so it must move to expose the clipped final column.
-    bool marquee_boundary_valid =
+    bool marquee_boundary_valid = this->now_playing_dashboard_ != nullptr &&
         this->render_frame_(50000, "now_playing", nullptr, 0, true);
+    if (marquee_boundary_valid) {
+      FinishPlaceholder(*this->now_playing_dashboard_);
+      marquee_boundary_valid = this->render_frame_(50000, "now_playing", nullptr, 0, true);
+    }
     std::vector<uint8_t> marquee_boundary_start;
     if (marquee_boundary_valid)
       marquee_boundary_start = this->framebuffer_;
@@ -3031,6 +3041,8 @@ void RenderTestDisplay::setup() {
         source.current = {};
         source.current.source_state = state;
         source.current.playback_state = PlaybackState::kIdle;
+        valid &= render_music(8500) && is_global_loading(this->framebuffer_);
+        FinishPlaceholder(dashboard);
         valid &= render_music(8500) && !is_global_loading(this->framebuffer_);
         const auto status = this->framebuffer_;
         source.current = unknown;
@@ -3052,7 +3064,9 @@ void RenderTestDisplay::setup() {
       const int no_cover_copies = source.copies;
       valid &= no_cover.ForcePublish(8600, &source.current) && source.current.artwork_known &&
                !source.current.has_artwork_identity && render_music(8600) &&
-               !is_global_loading(this->framebuffer_) && this->framebuffer_ != second_pair &&
+               is_global_loading(this->framebuffer_);
+      FinishPlaceholder(dashboard);
+      valid &= render_music(8600) && !is_global_loading(this->framebuffer_) && this->framebuffer_ != second_pair &&
                source.copies == no_cover_copies;
       this->content_controller_->HideBaseContent(8601);
       dashboard.set_source(this->now_playing_source_);
@@ -3649,6 +3663,8 @@ bool RenderTestDisplay::run_animation_frame_(const AnimationFrame &frame) {
         this->now_playing_dashboard_ == nullptr || !frame.snapshot_id.empty())
       return false;
     StaticNowPlayingSource::SetCurrentRenderTime(frame.now_ms);
+    this->now_playing_dashboard_->Tick(frame.now_ms);
+    FinishPlaceholder(*this->now_playing_dashboard_);
     this->now_playing_dashboard_->Tick(frame.now_ms);
     return true;
   }

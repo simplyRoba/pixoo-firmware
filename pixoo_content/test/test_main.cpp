@@ -2987,6 +2987,56 @@ static void test_now_playing_placeholder_is_deterministic() {
       1, first.data(), 4095));
 }
 
+static void test_now_playing_placeholder_job_copies_only_complete_artwork() {
+  np::PlaceholderJob job;
+  std::array<uint16_t, np::kArtworkPixelCount> pixels, expected;
+  pixels.fill(0xffff);
+  expected = pixels;
+
+  job.Step();
+  TEST_ASSERT_FALSE(job.TryCopy(0, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+  for (size_t step = 1; step < np::kArtworkHeight / 2; ++step) {
+    job.Step();
+    TEST_ASSERT_FALSE(job.TryCopy(0, pixels.data()));
+    TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+  }
+  job.Step();
+  TEST_ASSERT_TRUE(np::GenerateArtworkPlaceholder(0, expected.data(), expected.size()));
+  TEST_ASSERT_TRUE(job.TryCopy(0, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+
+  job.Step();
+  pixels.fill(0xffff);
+  TEST_ASSERT_TRUE(job.TryCopy(0, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+}
+
+static void test_now_playing_placeholder_job_supersedes_only_when_idle() {
+  constexpr uint64_t kFirst = 0x123456789abcdef0ull;
+  constexpr uint64_t kNext = 0x123456789abcdef1ull;
+  np::PlaceholderJob job;
+  std::array<uint16_t, np::kArtworkPixelCount> pixels{}, expected;
+
+  TEST_ASSERT_FALSE(job.TryCopy(kFirst, pixels.data()));
+  job.Step();
+  TEST_ASSERT_FALSE(job.TryCopy(kNext, pixels.data()));
+  for (size_t step = 1; step < np::kArtworkHeight / 2; ++step)
+    job.Step();
+  TEST_ASSERT_TRUE(np::GenerateArtworkPlaceholder(kFirst, expected.data(), expected.size()));
+  TEST_ASSERT_TRUE(job.TryCopy(kFirst, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+
+  TEST_ASSERT_FALSE(job.TryCopy(kNext, pixels.data()));
+  TEST_ASSERT_FALSE(job.TryCopy(kFirst, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+  for (size_t step = 0; step < np::kArtworkHeight / 2; ++step)
+    job.Step();
+  TEST_ASSERT_TRUE(np::GenerateArtworkPlaceholder(kNext, expected.data(), expected.size()));
+  TEST_ASSERT_TRUE(job.TryCopy(kNext, pixels.data()));
+  TEST_ASSERT_EQUAL_MEMORY(expected.data(), pixels.data(), np::kArtworkRgb565Bytes);
+}
+
 static void assert_shadow_angles(const clock::ShadowClockModel &model,
                                  float hour, float minute, float second) {
   const auto angles = model.Angles();
@@ -3425,6 +3475,8 @@ int main(int, char**) {
   RUN_TEST(test_now_playing_text_sanitize_and_bounds);
   RUN_TEST(test_now_playing_marquee_transition_and_layout);
   RUN_TEST(test_now_playing_placeholder_is_deterministic);
+  RUN_TEST(test_now_playing_placeholder_job_copies_only_complete_artwork);
+  RUN_TEST(test_now_playing_placeholder_job_supersedes_only_when_idle);
   RunDdpTests();
   RunNowPlayingPresentationTests();
   return UNITY_END();

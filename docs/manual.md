@@ -74,6 +74,8 @@ Clients can call `notify` and `reaction` without a response or request status. S
 
 When you open Now Playing for a playing track, the screen stays on `Loading` if Home Assistant hasn't sent the artwork field. If it sends an empty field, the dashboard opens with a generated 64×64 fallback cover. A failed download or unsupported image also uses a generated cover.
 
+When a track changes, the display keeps the previous title and cover together while the new cover loads. If Home Assistant briefly clears the artwork field, the display allows up to two seconds from the track change for a cover link to arrive before preparing a fallback.
+
 Playback metadata arrives over the encrypted native API. The display fetches pending artwork only while Now Playing is preparing to open or is on screen. With an HTTPS base URL, it shows the fallback cover for an HTTP artwork URL without making a request. An HTTP base URL permits both HTTP and HTTPS artwork.
 
 JPEG and PNG files must be no larger than 512 KiB and no wider or taller than 4096 pixels.

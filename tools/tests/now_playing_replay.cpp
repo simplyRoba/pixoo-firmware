@@ -179,7 +179,7 @@ class Replay final : private PlaybackSession::Ports {
   void PublishSnapshot(const NowPlayingSnapshot &snapshot) override { snapshot_ = snapshot; }
   // URL resolution, HTTP, and decoding are outside the replay boundary.
   std::optional<uint64_t> SelectArtwork(std::string_view reference) override {
-    return reference.empty() ? std::nullopt : std::optional{picture_id(reference)};
+    return reference.empty() || reference == "None" ? std::nullopt : std::optional{picture_id(reference)};
   }
   void ClearArtwork() override {}
   void ResetArtworkRetry() override {}
@@ -229,7 +229,7 @@ void shared_artwork_url(bool explicit_id = true, bool missing = false) {
     uint64_t cached_identity = 0;
     uint32_t cached_revision = 0;
     int copies = 0;
-    ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { assert(false); return {}; }
+    bool PreparePlaceholder(int8_t, uint64_t, ArtworkAverage &) override { assert(false); return false; }
     bool CopyArtwork(int8_t, uint64_t id, uint32_t rev, ArtworkAverage &) override {
       ++copies;
       return id == cached_identity && rev == cached_revision;
@@ -468,10 +468,69 @@ void absent_then_reconnect() {
   unknown_artwork(s);
 }
 struct ReadyCover : NowPlayingPresentationArtwork {
-  ArtworkAverage PreparePlaceholder(int8_t, uint64_t) override { return {}; }
-  bool CopyArtwork(int8_t, uint64_t, uint32_t, ArtworkAverage &) override { return true; }
+  uint64_t slots[2]{};
+  int placeholders = 0;
+  bool PreparePlaceholder(int8_t slot, uint64_t key, ArtworkAverage &average) override {
+    ++placeholders;
+    slots[slot] = key;
+    average = {};
+    return true;
+  }
+  bool CopyArtwork(int8_t slot, uint64_t identity, uint32_t, ArtworkAverage &) override {
+    slots[slot] = identity;
+    return true;
+  }
   bool EqualArtwork(int8_t, int8_t) const override { return false; }
 };
+void live_empty_picture_gap() {
+  FakeAPI api; Replay s(api); available(api); s.start();
+  api.sweep(); ready_art(s);
+  ReadyCover art;
+  NowPlayingPresentation view;
+  using Kind = NowPlayingPresentation::TransitionKind;
+  assert(view.PrepareInitial(s.data(), now_ms, art));
+  const auto front = view.FrontIndex();
+  const auto old = s.data();
+  const auto retained = [&] {
+    assert(view.Kind() == Kind::kNone && view.FrontIndex() == front);
+    assert(view.Displayed().media_identity == old.media_identity);
+    assert(std::string_view(view.Displayed().title.bytes) == "Title");
+    assert(std::string_view(view.Displayed().artist.bytes) == "Artist");
+    assert(view.Front().artwork_identity == old.artwork_identity);
+    assert(art.slots[front] == old.artwork_identity && art.placeholders == 0);
+  };
+
+  api.attributes["media_content_id"] = "synthetic-track-2";
+  api.attributes["media_title"] = "Second Title";
+  api.attributes["media_artist"] = "Second Artist";
+  // HA Core 2026.12 sends this sentinel when a subscribed attribute disappears.
+  api.attributes["entity_picture"] = "None";
+  api.live(); now_ms += kInitialSnapshotQuietMs; s.poll();
+  const auto absent_at = now_ms;
+  assert(s.data().media_identity != old.media_identity);
+  assert(s.data().artwork_known && !s.data().has_artwork_identity);
+  view.Update(s.data(), now_ms, art); retained();
+
+  now_ms = absent_at + 1075 - kInitialSnapshotQuietMs;
+  api.attributes["entity_picture"] = "/second-cover";
+  api.live();
+  now_ms = absent_at + 1074; s.poll();
+  view.Update(s.data(), now_ms, art); retained();
+  ++now_ms; s.poll();
+  assert(s.data().artwork_availability == ArtworkAvailability::kPending);
+  view.Update(s.data(), now_ms, art); retained();
+
+  now_ms += 250; s.complete_artwork();
+  view.Update(s.data(), now_ms, art);
+  assert(view.Kind() == Kind::kArtwork && view.FrontIndex() == front);
+  assert(art.slots[front] == old.artwork_identity);
+  now_ms += 700; view.Update(s.data(), now_ms, art);
+  assert(view.Kind() == Kind::kNone && view.FrontIndex() != front);
+  assert(std::string_view(view.Displayed().title.bytes) == "Second Title");
+  assert(std::string_view(view.Displayed().artist.bytes) == "Second Artist");
+  assert(view.Front().artwork_identity == Replay::picture_id("/second-cover"));
+  assert(art.slots[view.FrontIndex()] == view.Front().artwork_identity && art.placeholders == 0);
+}
 void disconnect_with_other_subscriber() {
   FakeAPI api; Replay s(api); available(api); s.start();
   api.observer_connected = true;
@@ -765,6 +824,7 @@ int main(int argc, char **argv) {
   else if (name == "late_picture_after_end") late_picture(true);
   else if (name == "reconnect_late_picture") reconnect_late_picture();
   else if (name == "confirmed_absence") confirmed_absence();
+  else if (name == "live_empty_picture_gap") live_empty_picture_gap();
   else if (name == "delayed_end") delayed_end();
   else if (name == "delayed_end_newer_track") delayed_end_does_not_touch_newer_track();
   else if (name == "disconnect_with_observer") disconnect_with_other_subscriber();

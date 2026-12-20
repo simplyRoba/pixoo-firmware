@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace pixoo::now_playing {
 namespace {
@@ -157,6 +158,39 @@ Rgb SceneSample(float x, float y, const LabelPalette &palette) {
   return color;
 }
 
+LabelPalette PaletteFor(uint64_t identity) {
+  const uint64_t seed = SplitMix64(identity ^ 0x415254504c414345ull);
+  LabelPalette palette =
+      kLabelPalettes[seed % (sizeof(kLabelPalettes) / sizeof(kLabelPalettes[0]))];
+  palette.light.red += static_cast<int>((seed >> 8) & 0x1f) - 15;
+  palette.light.green += static_cast<int>((seed >> 16) & 0x1f) - 15;
+  palette.dark.blue += static_cast<int>((seed >> 24) & 0x1f) - 15;
+  return palette;
+}
+
+void RenderRow(int y, const LabelPalette &palette, uint16_t *destination) {
+  // Four subpixel samples preserve the round record, diagonal shaft, and small
+  // stylus on the coarse panel grid without storing a second working image.
+  constexpr float sample_offsets[] = {0.25f, 0.75f};
+  for (int x = 0; x < static_cast<int>(kArtworkWidth); ++x) {
+    Rgb sum{0, 0, 0};
+    for (float offset_y : sample_offsets) {
+      for (float offset_x : sample_offsets) {
+        const Rgb sample = SceneSample(x + offset_x, y + offset_y, palette);
+        sum.red += sample.red;
+        sum.green += sample.green;
+        sum.blue += sample.blue;
+      }
+    }
+    const auto channel = [](float value) {
+      return static_cast<uint8_t>(
+          std::max(0.0f, std::min(255.0f, value * 0.25f)) + 0.5f);
+    };
+    destination[x] =
+        Rgb565(channel(sum.red), channel(sum.green), channel(sum.blue));
+  }
+}
+
 }  // namespace
 
 uint16_t Rgb565(uint8_t red, uint8_t green, uint8_t blue) {
@@ -169,36 +203,35 @@ bool GenerateArtworkPlaceholder(uint64_t identity, uint16_t *destination,
                                 size_t destination_count) {
   if (destination == nullptr || destination_count < kArtworkPixelCount)
     return false;
-  const uint64_t seed = SplitMix64(identity ^ 0x415254504c414345ull);
-  LabelPalette palette =
-      kLabelPalettes[seed % (sizeof(kLabelPalettes) / sizeof(kLabelPalettes[0]))];
-  palette.light.red += static_cast<int>((seed >> 8) & 0x1f) - 15;
-  palette.light.green += static_cast<int>((seed >> 16) & 0x1f) - 15;
-  palette.dark.blue += static_cast<int>((seed >> 24) & 0x1f) - 15;
-
-  // Four subpixel samples preserve the round record, diagonal shaft, and small
-  // stylus on the coarse panel grid without storing a second working image.
-  constexpr float sample_offsets[] = {0.25f, 0.75f};
-  for (int y = 0; y < static_cast<int>(kArtworkHeight); ++y) {
-    for (int x = 0; x < static_cast<int>(kArtworkWidth); ++x) {
-      Rgb sum{0, 0, 0};
-      for (float offset_y : sample_offsets) {
-        for (float offset_x : sample_offsets) {
-          const Rgb sample = SceneSample(x + offset_x, y + offset_y, palette);
-          sum.red += sample.red;
-          sum.green += sample.green;
-          sum.blue += sample.blue;
-        }
-      }
-      const auto channel = [](float value) {
-        return static_cast<uint8_t>(
-            std::max(0.0f, std::min(255.0f, value * 0.25f)) + 0.5f);
-      };
-      destination[y * kArtworkWidth + x] =
-          Rgb565(channel(sum.red), channel(sum.green), channel(sum.blue));
-    }
-  }
+  const LabelPalette palette = PaletteFor(identity);
+  for (size_t y = 0; y < kArtworkHeight; ++y)
+    RenderRow(static_cast<int>(y), palette, destination + y * kArtworkWidth);
   return true;
+}
+
+bool PlaceholderJob::TryCopy(uint64_t key, uint16_t *destination) {
+  if (working_.load(std::memory_order_acquire))
+    return false;
+  if (next_row_ == kArtworkHeight && key_ == key) {
+    std::memcpy(destination, pixels_, kArtworkRgb565Bytes);
+    return true;
+  }
+  key_ = key;
+  next_row_ = 0;
+  working_.store(true, std::memory_order_release);
+  return false;
+}
+
+void PlaceholderJob::Step() {
+  if (!working_.load(std::memory_order_acquire))
+    return;
+  const LabelPalette palette = PaletteFor(key_);
+  const size_t end_row = std::min(next_row_ + 2, kArtworkHeight);
+  for (; next_row_ < end_row; ++next_row_)
+    RenderRow(static_cast<int>(next_row_), palette,
+              pixels_ + next_row_ * kArtworkWidth);
+  if (next_row_ == kArtworkHeight)
+    working_.store(false, std::memory_order_release);
 }
 
 }  // namespace pixoo::now_playing

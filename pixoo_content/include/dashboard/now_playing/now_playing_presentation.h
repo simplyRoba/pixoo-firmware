@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "now_playing_data.h"
 #include "now_playing_timing.h"
 
@@ -15,7 +17,8 @@ struct ArtworkAverage {
 class NowPlayingPresentationArtwork {
  public:
   virtual ~NowPlayingPresentationArtwork() = default;
-  virtual ArtworkAverage PreparePlaceholder(int8_t slot, uint64_t key) = 0;
+  // A pending placeholder leaves the destination unchanged. Retry on the next tick.
+  virtual bool PreparePlaceholder(int8_t slot, uint64_t key, ArtworkAverage &average) = 0;
   virtual bool CopyArtwork(int8_t slot, uint64_t identity, uint32_t revision,
                            ArtworkAverage &average) = 0;
   virtual bool EqualArtwork(int8_t left, int8_t right) const = 0;
@@ -65,6 +68,7 @@ class NowPlayingPresentation {
   bool Initialized() const { return initialized_; }
 
  private:
+  static constexpr uint32_t kMissingCoverGraceMs = 2000;
   static constexpr uint32_t kIdentityTransitionMs = 600;
   static constexpr uint32_t kArtworkTransitionMs = 700;
   static constexpr uint32_t kDimTransitionMs = 400;
@@ -89,6 +93,7 @@ class NowPlayingPresentation {
   void AdvanceDim_(uint32_t now_ms);
   void SetAverage_(int8_t slot, ArtworkAverage average);
 
+  std::optional<uint32_t> cover_grace_start_;
   NowPlayingData snapshot_{};
   NowPlayingData displayed_{};
   NowPlayingData transition_from_data_{};

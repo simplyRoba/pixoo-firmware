@@ -1251,6 +1251,9 @@ display:
         snapshot: now_playing_idle
       - dashboard: now_playing
         now_ms: 14500
+        advance_only: true
+      - dashboard: now_playing
+        now_ms: 14500
         snapshot: now_playing_waiting_start
       - dashboard: now_playing
         now_ms: 14750

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,5 +18,22 @@ uint16_t Rgb565(uint8_t red, uint8_t green, uint8_t blue);
 // call. The destination is caller-owned and the function allocates no memory.
 bool GenerateArtworkPlaceholder(uint64_t identity, uint16_t *destination,
                                 size_t destination_count);
+
+class PlaceholderJob {
+ public:
+  // Render task only. The destination must hold kArtworkPixelCount pixels
+  // and is left unchanged on a miss.
+  bool TryCopy(uint64_t key, uint16_t *destination);
+
+  // Main task only. Generates at most two rows per call.
+  void Step();
+
+ private:
+  uint16_t pixels_[kArtworkPixelCount];
+  uint64_t key_ = 0;
+  size_t next_row_ = 0;
+  // True hands the job to the main task; false hands it to the render task.
+  std::atomic<bool> working_{false};
+};
 
 }  // namespace pixoo::now_playing

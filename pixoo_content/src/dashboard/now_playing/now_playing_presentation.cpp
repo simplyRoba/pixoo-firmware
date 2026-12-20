@@ -73,6 +73,7 @@ bool NowPlayingPresentation::ReadyToShow(const NowPlayingData &data, bool settle
 }
 
 void NowPlayingPresentation::ResetPresentation_() {
+  this->cover_grace_start_.reset();
   this->snapshot_ = {};
   this->displayed_ = {};
   this->transition_from_data_ = {};
@@ -130,6 +131,7 @@ bool NowPlayingPresentation::PrepareInitial(const NowPlayingData &snapshot, uint
   if ((ShowsMetadata(snapshot) && ArtworkUnresolved(snapshot)) ||
       !this->InitializeVisual_(snapshot, VisualKey_(snapshot), artwork, true))
     return false;
+  this->cover_grace_start_.reset();
   this->snapshot_ = snapshot;
   this->AdvanceDim_(now_ms);
   return true;
@@ -150,8 +152,9 @@ bool NowPlayingPresentation::InitializeVisual_(const NowPlayingData &data, uint6
       return false;
     }
   }
-  if (info.kind == BufferKind::kPlaceholder)
-    average = artwork.PreparePlaceholder(front, visual_key);
+  if (info.kind == BufferKind::kPlaceholder &&
+      !artwork.PreparePlaceholder(front, visual_key, average))
+    return false;
 
   this->front_buffer_ = front;
   this->transition_buffer_ = 1;
@@ -180,7 +183,9 @@ void NowPlayingPresentation::StartIdentityTransition_(
     const NowPlayingData &data, uint64_t visual_key, uint32_t now_ms,
     NowPlayingPresentationArtwork &artwork) {
   this->transition_buffer_ = static_cast<int8_t>(1 - this->front_buffer_);
-  const ArtworkAverage placeholder_average = artwork.PreparePlaceholder(this->transition_buffer_, visual_key);
+  ArtworkAverage placeholder_average;
+  if (!artwork.PreparePlaceholder(this->transition_buffer_, visual_key, placeholder_average))
+    return;
   this->buffer_info_[this->transition_buffer_] = {
       visual_key, 0, 0, BufferKind::kPlaceholder, 0, 0, 0};
   this->SetAverage_(this->transition_buffer_, placeholder_average);
@@ -344,13 +349,25 @@ void NowPlayingPresentation::UpdateTextLayout(int title_width, int artist_width,
 
 void NowPlayingPresentation::Update(const NowPlayingData &snapshot, uint32_t now_ms,
                                     NowPlayingPresentationArtwork &artwork) {
-  this->snapshot_ = snapshot;
-  const uint64_t desired_key = VisualKey_(this->snapshot_);
   const bool transitioning = this->transition_kind_ != TransitionKind::kNone;
   const auto &retained = transitioning ? this->transition_from_data_ : this->displayed_;
   const bool active = ShowsMetadata(snapshot);
+  // A picture removal can precede the new track ID. Late duration or position
+  // updates can change the fallback identity but must not restart the grace.
+  const bool replacing = active && this->initialized_ && ShowsMetadata(retained) &&
+      (snapshot.media_generation != retained.media_generation || retained.has_artwork_identity);
+  if (!replacing || (snapshot.has_artwork_identity && !ArtworkUnresolved(snapshot))) {
+    this->cover_grace_start_.reset();
+  } else if (!this->cover_grace_start_ || snapshot.media_generation != this->snapshot_.media_generation) {
+    this->cover_grace_start_ = now_ms;
+  }
+  const bool awaiting_cover = this->cover_grace_start_ && !snapshot.has_artwork_identity &&
+      (snapshot.source_state == NowPlayingSourceState::kStale ||
+       now_ms - *this->cover_grace_start_ < kMissingCoverGraceMs);
+  this->snapshot_ = snapshot;
+  const uint64_t desired_key = VisualKey_(this->snapshot_);
   const bool unresolved_artwork = active &&
-      (ArtworkUnresolved(snapshot) ||
+      (awaiting_cover || ArtworkUnresolved(snapshot) ||
        (snapshot.source_state == NowPlayingSourceState::kStale && snapshot.artwork_pending_at_stale));
   if (unresolved_artwork && (!this->initialized_ || !ShowsMetadata(retained))) {
     if (transitioning)

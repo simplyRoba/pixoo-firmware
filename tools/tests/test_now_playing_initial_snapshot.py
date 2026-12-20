@@ -58,6 +58,7 @@ class InitialSnapshotTest(unittest.TestCase):
     def test_late_picture_after_end(self): self.scenario('late_picture_after_end')
     def test_reconnect_late_picture(self): self.scenario('reconnect_late_picture')
     def test_confirmed_absence(self): self.scenario('confirmed_absence')
+    def test_live_empty_picture_gap(self): self.scenario('live_empty_picture_gap')
     def test_delayed_end_at_or_after_deadline(self): self.scenario('delayed_end')
     def test_delayed_end_with_newer_track(self): self.scenario('delayed_end_newer_track')
     def test_disconnect_with_other_subscriber(self): self.scenario('disconnect_with_observer')

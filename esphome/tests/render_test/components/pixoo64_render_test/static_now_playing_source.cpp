@@ -38,8 +38,12 @@ void StaticNowPlayingSource::add_snapshot(
   entry.data.config_revision = 1;
   entry.data.publication_revision =
       static_cast<uint32_t>(this->snapshot_count_ + 1);
-  entry.data.media_generation =
-      static_cast<uint32_t>(this->snapshot_count_ + 1);
+  if (this->snapshot_count_ == 0) {
+    entry.data.media_generation = 1;
+  } else {
+    const auto &previous = this->snapshots_[this->snapshot_count_ - 1].data;
+    entry.data.media_generation = previous.media_generation + (previous.media_identity != media_identity);
+  }
   entry.data.publication_time_ms = at_ms;
   entry.data.source_state = source_state;
   entry.data.playback_state = playback_state;

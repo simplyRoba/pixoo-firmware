@@ -89,6 +89,11 @@ void NowPlayingDashboard::SetArtworkEligible_(bool eligible, uint32_t now_ms) {
   this->artwork_eligible_ = eligible;
 }
 
+void NowPlayingDashboard::CaptureInputs() {
+  if (this->placeholder_)
+    this->placeholder_->Step();
+}
+
 void NowPlayingDashboard::Prepare(uint32_t now_ms) {
   this->SetArtworkEligible_(true, now_ms);
 }
@@ -122,10 +127,17 @@ class NowPlayingDashboard::ArtworkBridge final
     : public pixoo::now_playing::NowPlayingPresentationArtwork {
  public:
   explicit ArtworkBridge(NowPlayingDashboard &owner) : owner_(owner) {}
-  pixoo::now_playing::ArtworkAverage PreparePlaceholder(int8_t slot, uint64_t key) override {
-    pixoo::now_playing::GenerateArtworkPlaceholder(
-        key, transition_buffers_[slot], pixoo::now_playing::kArtworkPixelCount);
-    return owner_.BufferAverage_(slot);
+  bool PreparePlaceholder(int8_t slot, uint64_t key,
+                          pixoo::now_playing::ArtworkAverage &average) override {
+    if (!owner_.placeholder_) {
+      // Preserve readable metadata even if the external scratch allocation failed.
+      std::fill_n(transition_buffers_[slot], pixoo::now_playing::kArtworkPixelCount,
+                  pixoo::now_playing::Rgb565(12, 20, 32));
+    } else if (!owner_.placeholder_->TryCopy(key, transition_buffers_[slot])) {
+      return false;
+    }
+    average = owner_.BufferAverage_(slot);
+    return true;
   }
   bool CopyArtwork(int8_t slot, uint64_t identity, uint32_t revision,
                    pixoo::now_playing::ArtworkAverage &average) override {
