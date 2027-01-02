@@ -46,7 +46,7 @@ class HomeAssistantWeatherSource final : public Component, public WeatherProvide
   pixoo::WeatherSnapshot current_{};
   pixoo::WeatherRefreshPolicy refresh_;
   ha_weather::Observation observation_{};
-  // ESPHome retains the const char* for matching one-shot state replies.
+  // ESPHome retains this buffer and caches its length for matching one-shot state replies.
   char entity_id_[129]{};
   bool registered_{false};
   bool active_{false};
@@ -54,7 +54,6 @@ class HomeAssistantWeatherSource final : public Component, public WeatherProvide
   bool waiting_{false};
   uint32_t started_{0};
   uint32_t generation_{0};
-  uint32_t next_call_{0x80000000u};
   uint32_t hourly_call_{0}, daily_call_{0};
 };
 

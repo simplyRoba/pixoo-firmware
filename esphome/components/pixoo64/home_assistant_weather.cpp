@@ -44,6 +44,7 @@ void HomeAssistantWeatherSource::Reset_() {
   // Registered one-shots retain this buffer across API reconnects. Never
   // advertise an entity that has been cleared or deselected.
   entity_id_[0] = '\0';
+  if (registered_) api_->update_state_subscription_entity_id(entity_id_);
   CancelForecasts_();
   refresh_ = {};
   current_ = {};
@@ -58,7 +59,7 @@ void HomeAssistantWeatherSource::CancelForecasts_() {
     if (*slot == 0) continue;
     const auto id = *slot;
     *slot = 0;
-    api_->handle_action_response(id, false, StringRef());
+    api_->handle_action_response(id, false, StringRef(), nullptr, 0);
   }
 }
 
@@ -90,7 +91,10 @@ void HomeAssistantWeatherSource::loop() {
 void HomeAssistantWeatherSource::RequestState_(api::APIConnection &client) {
   observation_ = {};
   waiting_ = true;
-  std::memcpy(entity_id_, entity_->state.c_str(), entity_->state.size() + 1);
+  if (entity_->state != entity_id_) {
+    std::memcpy(entity_id_, entity_->state.c_str(), entity_->state.size() + 1);
+    if (registered_) api_->update_state_subscription_entity_id(entity_id_);
+  }
   // Register each matching callback once, not once per refresh or entity edit.
   // Explicit one-shot reads work even when HA is already connected.
   api::SubscribeHomeAssistantStateResponse request;
@@ -170,11 +174,11 @@ void HomeAssistantWeatherSource::RequestForecast_(api::APIConnection &client, bo
   request.wants_response = true;
   request.response_template =
       StringRef(hourly ? ha_weather::kHourlyTemplate : ha_weather::kDailyTemplate);
-  const uint32_t id = request.call_id = next_call_++;
-  if (!client.send_homeassistant_action(request)) return;
+  const uint32_t id = request.call_id = api_->next_action_response_call_id();
+  const bool sent = client.send_homeassistant_action(request);
   (hourly ? hourly_call_ : daily_call_) = id;
   api_->register_action_response_callback(
-      id, [this, hourly, id](const api::ActionResponse &response) {
+      id, sent, [this, hourly, id](const api::ActionResponse &response) {
         auto &slot = hourly ? hourly_call_ : daily_call_;
         if (slot != id) return;
         slot = 0;

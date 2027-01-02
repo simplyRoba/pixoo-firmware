@@ -947,6 +947,8 @@ async def to_code(config):
         cg.add_define("USE_PIXOO64_HA_WEATHER")
         cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES")
         cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES_JSON")
+        # Enables APIServer.update_state_subscription_entity_id for the editable weather entity.
+        cg.add_define("USE_API_WIZARD_LINKED_INPUTS")
         for header in ("open_meteo", "home_assistant_weather"):
             cg.add_global(cg.RawStatement(f'#include "esphome/components/pixoo64/{header}.h"'))
         weather = config[CONF_WEATHER]
