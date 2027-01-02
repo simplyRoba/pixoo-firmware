@@ -38,6 +38,7 @@ It uses ESPHome for networking, provisioning, OTA, and the native API while reta
 - [Hardware and panel-protocol reference](docs/hardware.md)
 - [Firmware architecture](docs/firmware.md)
 - [Contributor setup, builds, tests, and generators](CONTRIBUTING.md)
+- [Security policy and private vulnerability reporting](SECURITY.md)
 - [Third-party notices](THIRD_PARTY_LICENSES.md)
 
 
