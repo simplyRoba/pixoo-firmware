@@ -69,6 +69,11 @@ class EspHomeConfigTest(unittest.TestCase):
         result = self.run_config(self.fixture)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def callback_body(self, generated, name):
+        definition = re.search(rf"static void {name}\([^\n]*\) \{{\n(.*?)\n\}}", generated, re.DOTALL)
+        self.assertIsNotNone(definition, f"missing callback definition: {name}")
+        return definition.group(1)
+
     def test_actions_generate_optional_status_automations(self):
         result = subprocess.run(
             [sys.executable, "-m", "esphome", "compile", "--only-generate", "esphome/pixoo64.yaml"],
@@ -84,22 +89,25 @@ class EspHomeConfigTest(unittest.TestCase):
             with self.subTest(action=name):
                 strings = re.search(rf'(\w+)\[\] PROGMEM = {{"{name}"[,}}]', generated)
                 self.assertIsNotNone(strings)
-                start = re.search(rf'new\(\w+\) api::UserServiceTrigger<([^\n]+)>\({strings.group(1)},', generated)
+                start = re.search(
+                    r"new\(\w+\) api::UserServiceCallback<\w+, api::enums::SUPPORTS_RESPONSE_STATUS, "
+                    rf"[^\n]+>\({strings.group(1)},", generated)
                 self.assertIsNotNone(start)
-                self.assertTrue(start.group(1).startswith("api::enums::SUPPORTS_RESPONSE_STATUS"))
-                body = generated[start.end():].split("api::UserServiceTrigger<", 1)[0]
-                for fragment in (
-                    f"pixoo_firmware->{submission};",
-                    "return call_id != 0;",
-                    "return !pixoo_firmware->action_requests().Pending(call_id);",
-                    "return pixoo_firmware->action_requests().Accepted(call_id);",
-                    f"return pixoo_firmware->action_requests().{error}(call_id);",
-                    "pixoo_firmware->action_requests().Release(call_id);",
-                ):
-                    self.assertIn(fragment, body)
-                self.assertRegex(body, r"->add_then_action\(waituntilaction_\w+\);\s+\w+"
-                                       r"->add_then_action\(api_apirespondaction_\w+\);\s+\w+"
-                                       r"->add_then_action\(lambdaaction_\w+\);")
+                body = generated[start.end():].split("api::UserServiceCallback<", 1)[0]
+                self.assertIn(f"pixoo_firmware->{submission};", body)
+                self.assertIn("return call_id != 0;", body)
+                self.assertIn("return !pixoo_firmware->action_requests().Pending(call_id);", body)
+
+                # The response and release share a callback that runs after the wait.
+                response = re.search(r"new\((\w+)\) ApplyRunAction<(\w+),", body)
+                self.assertIsNotNone(response)
+                self.assertRegex(body, r"(\w+)->add_then_action\(waituntilaction_\w+\);\s+"
+                                       rf"\1->add_then_action\({response.group(1)}\);")
+                callback = self.callback_body(generated, response.group(2))
+                self.assertIn("return pixoo_firmware->action_requests().Accepted(call_id);", callback)
+                self.assertIn(f"return pixoo_firmware->action_requests().{error}(call_id);", callback)
+                self.assertLess(callback.index("panel_api->send_action_response(call_id,"),
+                                callback.index("pixoo_firmware->action_requests().Release(call_id);"))
         self.assertRegex(generated, r"SUPPORTS_RESPONSE_NONE>\(api_action\d+_strings, \d+UL\);\s+"
                                     r"new\(\w+\) pixoo64::ClearOverlayQueueAction<>")
 
@@ -334,8 +342,10 @@ for field in ('options', 'legacy_options'):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = (self.fixture / "esphome/.esphome/build/pixoo64/src/main.cpp").read_text()
-        self.assertIn("panel_now_playing->OnApiClientConnected(client_info);", generated)
-        self.assertIn("panel_api->get_client_connected_trigger()", generated)
+        binding = re.search(r"panel_api->set_on_client_connected_callback\((\w+)\);", generated)
+        self.assertIsNotNone(binding)
+        self.assertIn("panel_now_playing->OnApiClientConnected(client_info);",
+                      self.callback_body(generated, binding.group(1)))
 
     def test_pixel_operator_glyph_inventory_matches_fonts_and_sanitizer(self):
         inventory_path = self.fixture / "esphome/fonts/pixel_operator_glyphs.yaml"
@@ -432,14 +442,14 @@ for field in ('options', 'legacy_options'):
         self.assertEqual(generated.count("pixoo_firmware->set_timing_button("), 7)
         visible = re.search(r"pixoo_firmware->set_timing_visible\((\w+)\);", generated)
         self.assertIsNotNone(visible)
-        self.assertRegex(generated, rf'App\.register_binary_sensor\({visible.group(1)}, (?:ESPHOME_PSTR\()?"Timing Visible"')
+        self.assertRegex(generated, rf'Application::configure_binary_sensor\({visible.group(1)}, (?:ESPHOME_PSTR\()?"Timing Visible"')
         for index, action in enumerate(actions):
             with self.subTest(action=action):
                 binding = re.search(
                     rf"pixoo_firmware->set_timing_button\({index}, (\w+)\);", generated)
                 self.assertIsNotNone(binding)
                 name = action.replace("_", " ").title()
-                self.assertRegex(generated, rf'App\.register_button\({binding.group(1)}, (?:ESPHOME_PSTR\()?"{name}"')
+                self.assertRegex(generated, rf'Application::configure_button\({binding.group(1)}, (?:ESPHOME_PSTR\()?"{name}"')
                 command = "".join(word.title() for word in action.split("_"))
                 if action != "timer_start":
                     self.assertIn(f"pixoo64::{command}Action<>(pixoo_firmware);", generated)

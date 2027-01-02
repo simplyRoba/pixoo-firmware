@@ -246,15 +246,19 @@ int main() {
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(source)
             (tmp / "test.cpp").write_text(harness)
-            command = ["c++", "-std=c++17", "-DUSE_TIME_TIMEZONE",
-                       f"-I{tmp}", f"-I{UPSTREAM.parent}", f"-I{SELECT}",
+            # Core UTC conversion needs ESPHome's host headers, not the selector stubs.
+            compiler = ["c++", "-std=c++20", "-DUSE_HOST", "-DUSE_TIME_TIMEZONE="]
+            core_time = tmp / "time.o"
+            subprocess.run([*compiler, f"-I{UPSTREAM.parent}", "-c",
+                            str(UPSTREAM / "core/time.cpp"), "-o", str(core_time)], check=True)
+            command = [*compiler, f"-I{tmp}", f"-I{UPSTREAM.parent}", f"-I{SELECT}",
                        f"-I{ROOT / 'pixoo_app/include'}", str(tmp / "test.cpp"),
                        str(SELECT / "timezone_select.cpp"),
                        str(ROOT / "pixoo_app/src/timezone_catalog.cpp"),
-                       str(UPSTREAM / "components/time/posix_tz.cpp"),
+                       str(UPSTREAM / "components/time/posix_tz.cpp"), str(core_time),
                        "-o", str(tmp / "test")]
-            subprocess.run(command, check=True, capture_output=True, text=True)
-            subprocess.run([str(tmp / "test")], check=True, capture_output=True, text=True)
+            subprocess.run(command, check=True)
+            subprocess.run([str(tmp / "test")], check=True)
 
 
 if __name__ == "__main__":
