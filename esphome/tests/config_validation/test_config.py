@@ -40,10 +40,7 @@ class EspHomeConfigTest(unittest.TestCase):
                 "*.pyc",
             ),
         )
-        shutil.copyfile(
-            cls.fixture / "esphome" / "secrets.example.yaml",
-            cls.fixture / "esphome" / "secrets.yaml",
-        )
+        subprocess.run([sys.executable, "tools/gen-secrets.py"], cwd=cls.fixture, check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -64,6 +61,19 @@ class EspHomeConfigTest(unittest.TestCase):
             timeout=60,
             check=False,
         )
+
+    def test_generated_secrets_are_private_and_not_overwritten(self):
+        path = self.fixture / "esphome/secrets.yaml"
+        original = path.read_bytes()
+        template = yaml.safe_load(path.with_name("secrets.example.yaml").read_text())
+        self.assertEqual(set(yaml.safe_load(original)), set(template))
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        result = subprocess.run(
+            [sys.executable, "tools/gen-secrets.py"], cwd=self.fixture, text=True, capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Refusing to overwrite", result.stderr)
+        self.assertEqual(path.read_bytes(), original)
 
     def test_production_config_is_valid(self):
         result = self.run_config(self.fixture)

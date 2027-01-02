@@ -7,18 +7,18 @@ The documented commands use a POSIX shell and are supported on macOS and Ubuntu.
 - macOS: install the Xcode command-line tools and `brew install cairo cmake`;
 - Ubuntu: install `build-essential`, `cmake`, `libcairo2-dev`, `pkg-config`, and the Python venv package for the selected interpreter.
 
-Create the development environment from the repository root. If `python3` is not a supported version, call a supported interpreter by its versioned name:
+Create the development environment from the repository root. If `python3` is not a supported version, call a supported interpreter by its versioned name. Skip the final command if you already have credentials for the display:
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install --group dev
-cp esphome/secrets.example.yaml esphome/secrets.yaml
+.venv/bin/python tools/gen-secrets.py
 ```
 
 `pyproject.toml` declares the supported Python range, which matches the pinned ESPHome release, and pins ESPHome and CairoSVG. ESPHome pins its required tools and libraries. Development and CI use the same `dev` dependencies, installed with pip >=25.1. Other transitive packages and host libraries are resolved for the current platform. Recreate `.venv` after moving or renaming the checkout because its scripts contain absolute paths.
 
-`esphome/secrets.yaml` is local and ignored by Git. Replace every example value before using a build on hardware. Tests may use the committed example values.
+`tools/gen-secrets.py` creates a random setup password and API encryption key in the Git-ignored `esphome/secrets.yaml` and refuses to overwrite an existing file. For an existing display, use its saved credentials. `esphome/secrets.example.yaml` contains instructions, not usable credentials. Configuration tests and CI generate their own disposable credentials.
 
 ## Production build
 

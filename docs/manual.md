@@ -39,7 +39,7 @@ Do not flash until the command reports `OK` and the backup is stored safely.
 
 ## First flash
 
-Create the environment and local deployment secrets using the contributor [setup procedure](../CONTRIBUTING.md#setup), then follow the [production-build procedure](../CONTRIBUTING.md#production-build). Replace every example secret before using the image on hardware.
+Create the environment and local deployment secrets using the contributor [setup procedure](../CONTRIBUTING.md#setup), then follow the [production-build procedure](../CONTRIBUTING.md#production-build).
 
 Write the factory image reported by that build at offset `0x0` while the board is in ROM download mode:
 
@@ -54,7 +54,7 @@ Use the factory-image path printed by your successful build. Confirm the image a
 
 After a successful first boot, the fallback access point is named `Pixoo64 Setup`. Its password is the `fallback_ap_password` that you set in `esphome/secrets.yaml`. Join it and use the captive portal to enter Wi-Fi credentials. ESPHome stores the station credentials in device preferences and can reopen the fallback portal when it cannot use the saved network.
 
-Home Assistant, other native-API clients, and the [ESPHome updater](#ota-update) use the device's `api_encryption_key`. The updater will not send firmware without an encrypted connection authenticated with that key. Replace the example values in your local `esphome/secrets.yaml` before flashing and keep that file private.
+Home Assistant, other native-API clients, and the [ESPHome updater](#ota-update) use the device's `api_encryption_key`. The updater will not send firmware without an encrypted connection authenticated with that key. Keep `esphome/secrets.yaml` private and back it up securely.
 
 ### Home Assistant controls and API actions
 
@@ -133,6 +133,8 @@ From the repository root, build, upload over the network, and follow the reboote
 ```bash
 .venv/bin/esphome run esphome/pixoo64.yaml --device pixoo64.local
 ```
+
+When rotating the API key, retain the current key securely, set the new key in `esphome/secrets.yaml`, and add `--prompt-ota-key` to the command above. Enter the current key at the prompt to authorize the upload. After reboot, use the new key to reauthenticate the existing ESPHome entry in Home Assistant and update any other API clients.
 
 If mDNS does not resolve `pixoo64.local`, replace it with the device's IPv4 address. Confirm that the upload reaches 100%, the device reboots, and logs reconnect before treating the update as complete. An operational display renders a firmware-update message when the OTA writer starts. Do not interrupt power during the upload.
 
