@@ -1,5 +1,31 @@
 # Changelog
 
+## [4.2.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.1.0...v4.2.0) (2027-01-02)
+
+
+### Features
+
+* add Home Assistant as a selectable weather provider ([7a03b1f](https://github.com/simplyRoba/pixoo-firmware/commit/7a03b1f3c2038c4148430192605ade3da867fc56))
+
+
+### Bug Fixes
+
+* adapt Home Assistant weather to ESPHome 2026.12 ([1d52829](https://github.com/simplyRoba/pixoo-firmware/commit/1d528291fa945237bcb226fcf68989dd188ee003))
+* avoid Now Playing frame stalls during artwork changes ([c512583](https://github.com/simplyRoba/pixoo-firmware/commit/c512583414fe9c1dfe607db80db928d39c147674))
+* generate private ESPHome credentials instead of shipping shared defaults ([954d722](https://github.com/simplyRoba/pixoo-firmware/commit/954d722125017a98fbd07254bf0fcbf00be24c6e))
+* keep Open-Meteo refreshes off the render core ([e9050bd](https://github.com/simplyRoba/pixoo-firmware/commit/e9050bda8d86f6cd46ca4883b9e2928295e4b50b))
+
+
+### Documentation
+
+* add a pull request template for changes and testing ([d42447c](https://github.com/simplyRoba/pixoo-firmware/commit/d42447ce2255a9eaac7d2f05f119223e83372788))
+* add security policy and private reporting instructions ([fb699b9](https://github.com/simplyRoba/pixoo-firmware/commit/fb699b96bbe54f27928744d66a19668b36fdbb99))
+
+
+### Dependencies
+
+* bump esphome from 2026.11.2 to 2026.12.3 ([e0b2586](https://github.com/simplyRoba/pixoo-firmware/commit/e0b2586b498eb50d1a15b259c7fcded938273d20))
+
 ## [4.1.0](https://github.com/simplyRoba/pixoo-firmware/compare/v4.0.0...v4.1.0) (2026-12-18)
 
 
